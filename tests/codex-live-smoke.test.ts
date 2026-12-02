@@ -111,6 +111,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   else if (method === "turn/start") reply({ turn: scenario === "missing_id" ? {} : { id: "provider-turn" } });
   else if (method === "turn/interrupt") {
     reply({});
+    const notify = (method, params) => console.log(JSON.stringify({ jsonrpc: "2.0", method,
+      params: { threadId: "provider-thread", turnId: "provider-turn", ...params } }));
+    notify("item/agentMessage/delta", { itemId: "commentary", delta: "Running checks." });
+    notify("item/completed", { item: { id: "commentary", type: "agentMessage", text: "Running checks." } });
+    notify("item/completed", { item: { id: "result", type: "agentMessage", text: "## Checks passed" } });
     console.log(JSON.stringify({ jsonrpc: "2.0", method: "turn/completed",
       params: { threadId: "provider-thread", turn: { id: "provider-turn", status: "completed" } }
     }));
@@ -120,6 +125,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     await Bun.spawn(["chmod", "700", binary]).exited;
     const adapter = new CodexAppServerAdapter({ binary });
     const ids: string[] = [];
+    const deltas: string[] = [];
     let markStarted!: () => void;
     const started = new Promise<void>((resolve) => { markStarted = resolve; });
     const handle = adapter.startTurn({
@@ -128,7 +134,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       callbacks: {
         onSessionReady() {},
         onTurnStarted(id) { ids.push(id); markStarted(); },
-        onAssistantDelta() {},
+        onAssistantDelta(delta) { deltas.push(delta); },
         onPlanUpdate() {},
         onToolCall() {},
       },
@@ -137,7 +143,10 @@ for await (const line of createInterface({ input: process.stdin })) {
       await started;
       await handle.interrupt();
       expect(ids).toEqual(["provider-turn"]);
-      expect(await handle.result).toMatchObject({ status: "completed", providerTurnId: "provider-turn" });
+      expect(await handle.result).toMatchObject({
+        status: "completed", providerTurnId: "provider-turn", assistantText: "Running checks.\n\n## Checks passed",
+      });
+      expect(deltas.join("")).toBe("Running checks.\n\n## Checks passed");
     } else {
       expect(await handle.result).toMatchObject({ status: "outcome_unknown", providerTurnId: null });
       expect(ids).toEqual([]);

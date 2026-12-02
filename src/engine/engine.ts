@@ -383,6 +383,7 @@ export class NeokodEngine {
       projects: this.store.listProjects(),
       providers: this.getProviderStatuses(),
       threads: this.store.listThreads(),
+      managedAttentionThreadIds: this.store.listManagedThreadsNeedingAttention(),
       latestSeq: this.store.getLatestSeq(),
     };
   }

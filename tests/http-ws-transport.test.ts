@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { ScriptedAcpAdapter } from "../src/adapters/acp-adapter.ts";
 import { LocalGitManager } from "../src/adapters/git-manager.ts";
 import { NeokodEngine } from "../src/engine/engine.ts";
+import { SqlitePublicationStore } from "../src/publication/publisher.ts";
 import { createHttpServer } from "../src/server/http.ts";
 import { createScmRoutes } from "../src/server/scm-http.ts";
 import type { JournalEvent, WsServerMessage } from "../src/shared/types.ts";
@@ -29,11 +30,26 @@ test("the project SCM route detects GitHub and Azure origins and returns safe PR
   const engine = new NeokodEngine({ dataDir, git: new LocalGitManager(), providers: [] });
   await engine.init();
   const [project] = engine.getSnapshot().projects;
+  const reviewedHead = "a".repeat(40);
+  const changedHead = "b".repeat(40);
+  const createdAt = new Date().toISOString();
+  engine.store.insertThread({
+    id: "linked-thread", projectId: project!.id, title: "Managed change", sourceKind: "issue", issueRef: null,
+    providerId: "scripted-acp", providerKind: "scripted_fixture", model: "scripted-deterministic-v1",
+    providerSessionId: null, sessionContinuable: false, baseCommit: reviewedHead, worktreePath: project!.repoPath,
+    worktreeBranch: "change/github", status: "completed", activeTurnId: null, statusReason: null, createdAt, updatedAt: createdAt,
+  });
+  const publications = new SqlitePublicationStore(engine.store.db);
+  publications.prepare({
+    runId: "linked-thread", attemptId: "linked-attempt", owner: "demo", repo: "repo", baseBranch: "main",
+    candidateCommit: reviewedHead, title: "Managed change", body: "", headBranch: "change/github", marker: "fixture",
+  });
+  publications.complete("linked-attempt", { number: 7, url: "https://github.com/demo/repo/pull/7", headCommit: reviewedHead, draft: true, state: "open" });
   const seen: Array<[string, string | null]> = [];
   const fetcher = (async (url: string, init: RequestInit) => {
     seen.push([url, new Headers(init.headers).get("authorization")]);
     return new URL(url).hostname === "api.github.com"
-      ? Response.json([{ number: 7, title: "GitHub change", draft: true, html_url: "https://example.test/ignore", head: { ref: "change/github" }, base: { ref: "main" } }])
+      ? Response.json([{ number: 7, title: "GitHub change", draft: true, html_url: "https://example.test/ignore", head: { ref: "change/github", sha: changedHead }, base: { ref: "main" } }])
       : Response.json({ value: [{ pullRequestId: 8, title: "Azure change", isDraft: false, sourceRefName: "refs/heads/change/azure", targetRefName: "refs/heads/main" }] });
   }) as typeof fetch;
   const host = createHttpServer({ engine, port: 0, extraRoutes: createScmRoutes(engine, { NEOKOD_AZURE_DEVOPS_PAT: "fixture" }, fetcher) });
@@ -51,7 +67,7 @@ test("the project SCM route detects GitHub and Azure origins and returns safe PR
     expect(githubBody).not.toContain("fixture-credential");
     expect(JSON.parse(githubBody)).toMatchObject({
       repositoryUrl: "https://github.com/demo/repo",
-      pullRequests: [{ number: 7, draft: true, sourceBranch: "change/github", targetBranch: "main", url: "https://github.com/demo/repo/pull/7" }],
+      pullRequests: [{ number: 7, draft: true, sourceBranch: "change/github", targetBranch: "main", url: "https://github.com/demo/repo/pull/7", threadId: "linked-thread", headCommit: changedHead, reviewedHeadMatches: false }],
     });
     setOrigin("git@ssh.dev.azure.com:v3/demo/Dev%20Project/repo");
     const azure = await fetch(route);
