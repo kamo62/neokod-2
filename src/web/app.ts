@@ -10,13 +10,17 @@ import type {
   WsServerMessage,
 } from "../shared/types.ts";
 
+type WorkspaceTab = "plan" | "changes" | "checks" | "capabilities";
+
 interface AppState {
   snapshot: HostSnapshot | null;
   selectedProjectId: string | null;
   selectedThreadId: string | null;
   threadDetail: ThreadDetail | null;
-  activeDockTab: "changes" | "checks" | "capabilities";
-  mobilePane: "thread" | "changes" | "checks" | "capabilities";
+  dockOpen: boolean;
+  threadSearch: string;
+  activeDockTab: WorkspaceTab;
+  mobilePane: "thread" | WorkspaceTab;
   lastSeq: number;
   wsConnected: boolean;
   reconnecting: boolean;
@@ -30,6 +34,8 @@ const state: AppState = {
   selectedProjectId: null,
   selectedThreadId: null,
   threadDetail: null,
+  dockOpen: false,
+  threadSearch: "",
   activeDockTab: "changes",
   mobilePane: "thread",
   lastSeq: 0,
@@ -61,25 +67,6 @@ function newCommandId(prefix: string): string {
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
   return `${prefix}-${rand}`;
-}
-
-function statusPillClass(status: string): string {
-  switch (status) {
-    case "completed":
-      return "pill-green";
-    case "running":
-    case "launching":
-    case "queued":
-      return "pill-blue";
-    case "stopping":
-    case "outcome_unknown":
-      return "pill-amber";
-    case "failed":
-    case "cancelled":
-      return "pill-red";
-    default:
-      return "pill-muted";
-  }
 }
 
 function statusLabel(status: string): string {
@@ -166,16 +153,10 @@ function setError(msg: string | null): void {
 
 function renderHostStatus(): void {
   const pill = document.getElementById("host-status-pill")!;
-  if (state.wsConnected) {
-    pill.className = "pill pill-green";
-    pill.textContent = `Connected · cursor #${state.lastSeq}`;
-  } else if (state.reconnecting) {
-    pill.className = "pill pill-amber";
-    pill.textContent = `Reconnecting · cursor #${state.lastSeq}`;
-  } else {
-    pill.className = "pill pill-muted";
-    pill.textContent = "Connecting...";
-  }
+  const status = state.wsConnected ? "Connected" : state.reconnecting ? "Reconnecting" : "Connecting";
+  pill.dataset.connection = status.toLowerCase();
+  pill.textContent = status;
+  pill.title = `Event cursor #${state.lastSeq}`;
 }
 
 let scmProject: string | null = null;
@@ -189,12 +170,12 @@ function renderProjectScm(): void {
   scmProject = project;
   const request = ++scmRequest;
   content.textContent = "Loading pull requests…";
-  const addRefresh = () => {
+  const addRefresh = (parent = content) => {
     const refresh = document.createElement("button");
     refresh.className = "link-btn";
     refresh.textContent = "Refresh pull requests";
     refresh.onclick = () => { scmProject = null; renderProjectScm(); };
-    content.append(refresh);
+    parent.append(refresh);
   };
   void apiGet<{
     repositoryUrl?: string;
@@ -211,7 +192,11 @@ function renderProjectScm(): void {
       link.textContent = label;
       parent.append(link);
     };
-    if (result.repositoryUrl) addLink(result.repositoryUrl, "Open repository", content);
+    const toolbar = document.createElement("div");
+    toolbar.className = "scm-toolbar";
+    content.append(toolbar);
+    if (result.repositoryUrl) addLink(result.repositoryUrl, "Open repository", toolbar);
+    addRefresh(toolbar);
     if (result.reason || !result.pullRequests.length) {
       const status = document.createElement("p");
       status.textContent = result.reason ?? "No open pull requests.";
@@ -228,7 +213,6 @@ function renderProjectScm(): void {
       }
       content.append(list);
     }
-    addRefresh();
   }).catch((error: Error) => {
     if (request !== scmRequest) return;
     const status = document.createElement("p");
@@ -247,18 +231,11 @@ function renderSidebar(): void {
   projectList.innerHTML = snap.projects
     .map((proj) => {
       const active = proj.id === state.selectedProjectId ? "active" : "";
-      const tag = proj.isFixture
-        ? `<span class="pill pill-purple">Fixture</span>`
-        : `<span class="pill pill-muted">Local Git</span>`;
       return `
         <li>
           <button class="project-item ${active}" data-project-id="${esc(proj.id)}" type="button">
             <span class="item-title">${esc(proj.name)}</span>
-            <span class="item-meta">
-              ${tag}
-              <span>${esc(proj.defaultBranch)}</span>
-              <span>· ${esc(proj.checkCommandLabel)}</span>
-            </span>
+            <span class="item-meta">${esc(proj.defaultBranch)}${proj.isFixture ? " · Fixture" : ""}</span>
           </button>
         </li>
       `;
@@ -268,25 +245,23 @@ function renderSidebar(): void {
   const threads = state.selectedProjectId
     ? snap.threads.filter((t) => t.projectId === state.selectedProjectId)
     : snap.threads;
-  const displayThreads = threads.length > 0 ? threads : snap.threads;
+  const query = state.threadSearch.trim().toLowerCase();
+  const displayThreads = threads.filter((thread) => thread.title.toLowerCase().includes(query));
 
-  document.getElementById("thread-count")!.textContent = String(snap.threads.length);
+  document.getElementById("thread-count")!.textContent = String(displayThreads.length);
   const threadList = document.getElementById("thread-list")!;
   if (displayThreads.length === 0) {
-    threadList.innerHTML = `<li class="muted small" style="padding: 6px 4px;">No threads yet. Start one with a prompt.</li>`;
+    threadList.innerHTML = `<li class="muted small" style="padding: 6px 4px;">${query ? "No matching threads." : "No threads in this project."}</li>`;
   } else {
     threadList.innerHTML = displayThreads
       .map((thr) => {
         const active = thr.id === state.selectedThreadId ? "active" : "";
-        const provLabel = thr.providerKind === "live" ? "Codex · Live" : "ACP · Fixture";
+        const provider = thr.providerKind === "live" ? "Codex" : "Scripted ACP";
         return `
           <li>
             <a class="thread-item ${active}" href="#thread/${encodeURIComponent(thr.id)}" data-thread-id="${esc(thr.id)}">
-              <span class="item-title">${esc(thr.title)}</span>
-              <span class="item-meta">
-                <span class="pill ${statusPillClass(thr.status)}">${esc(statusLabel(thr.status))}</span>
-                ${providerBadge(thr.providerKind, provLabel)}
-              </span>
+              <span class="item-title" title="${esc(thr.title)}">${esc(thr.title)}</span>
+              <span class="item-meta"><span>${provider}</span><span class="row-status" data-status="${esc(thr.status)}">${esc(statusLabel(thr.status))}</span></span>
             </a>
           </li>
         `;
@@ -318,7 +293,7 @@ function populateNewThreadForm(): void {
   if (!snap) return;
 
   const projectSelect = document.getElementById("new-project-select") as HTMLSelectElement;
-  const prevProject = projectSelect.value || state.selectedProjectId || snap.projects[0]?.id || "";
+  const prevProject = state.selectedProjectId || projectSelect.value || snap.projects[0]?.id || "";
   projectSelect.innerHTML = snap.projects
     .map(
       (p) =>
@@ -333,9 +308,8 @@ function populateNewThreadForm(): void {
   const prevProvider = providerSelect.value as ProviderId | "";
   providerSelect.innerHTML = snap.providers
     .map((p) => {
-      const kindTag = p.kind === "live" ? "Live" : "Scripted Fixture";
-      const availTag = p.available ? "" : " — Unavailable";
-      return `<option value="${esc(p.id)}">${esc(p.label)} [${kindTag}]${availTag}</option>`;
+      const label = p.kind === "live" ? p.label : "Scripted ACP";
+      return `<option value="${esc(p.id)}">${esc(label)}${p.available ? "" : " (unavailable)"}</option>`;
     })
     .join("");
 
@@ -365,7 +339,7 @@ function updateModelsForSelectedProvider(): void {
     modelSelect.innerHTML = `<option value="">No models available</option>`;
   } else {
     modelSelect.innerHTML = provider.models
-      .map((m) => `<option value="${esc(m.id)}">${esc(m.label)}</option>`)
+      .map((m) => `<option value="${esc(m.id)}">${esc(provider.kind === "live" ? m.label : "Deterministic fixture")}</option>`)
       .join("");
     if (prevModel && provider.models.some((m) => m.id === prevModel)) {
       modelSelect.value = prevModel;
@@ -374,32 +348,15 @@ function updateModelsForSelectedProvider(): void {
     }
   }
 
-  const parts: string[] = [
-    providerBadge(
-      provider.kind,
-      provider.kind === "live" ? "Live Provider" : "Scripted Offline Fixture",
-    ),
-  ];
-  if (provider.available) {
-    parts.push(`<span class="pill pill-green">Ready</span>`);
-    if (provider.accountSummary) {
-      parts.push(`<span>${esc(provider.accountSummary)}</span>`);
-    }
-  } else {
-    parts.push(`<span class="pill pill-red">Unavailable</span>`);
-    if (provider.error) {
-      parts.push(`<span>${esc(provider.error)}</span>`);
-    }
-  }
-  summaryBox.innerHTML = parts.join(" ");
+  summaryBox.textContent = provider.available
+    ? provider.kind === "live" ? (provider.accountSummary ?? "") : "Fixture provider · runs locally without a model call"
+    : provider.error ?? "Provider unavailable";
+  summaryBox.classList.toggle("hidden", !summaryBox.textContent);
+  summaryBox.classList.toggle("provider-unavailable", !provider.available);
   submitBtn.disabled = !provider.available || state.submitting;
 }
 
 function renderTurnCard(turn: TurnRecord): string {
-  const resumedBadge = turn.resumedSession
-    ? `<span class="pill pill-green">Same provider session</span>`
-    : `<span class="pill pill-muted">New session</span>`;
-
   const planHtml =
     turn.planSteps.length > 0
       ? `
@@ -409,7 +366,7 @@ function renderTurnCard(turn: TurnRecord): string {
           ${turn.planSteps
             .map(
               (s) =>
-                `<li><span class="pill ${s.status === "completed" ? "pill-green" : s.status === "in_progress" ? "pill-blue" : "pill-muted"}">${esc(s.status)}</span> ${esc(s.step)}</li>`,
+                `<li><span class="row-status" data-status="${s.status === "in_progress" ? "running" : esc(s.status)}" aria-label="${esc(s.status)}"></span> ${esc(s.step)}</li>`,
             )
             .join("")}
         </ul>
@@ -420,12 +377,11 @@ function renderTurnCard(turn: TurnRecord): string {
     turn.toolCalls.length > 0
       ? `
       <div class="tools-box">
-        <div class="box-label">Tool Activity</div>
         <ul class="tool-list">
           ${turn.toolCalls
             .map(
               (tc) =>
-                `<li class="tool-row"><span>${esc(tc.title)}</span><span class="pill ${tc.status === "completed" ? "pill-green" : "pill-blue"}">${esc(tc.status)}</span></li>`,
+                `<li class="tool-row"><span>${esc(tc.title)}</span><span class="row-status" data-status="${esc(tc.status)}">${esc(tc.status)}</span></li>`,
             )
             .join("")}
         </ul>
@@ -437,25 +393,21 @@ function renderTurnCard(turn: TurnRecord): string {
     : "";
 
   const assistantHtml = turn.assistantText
-    ? `<pre class="assistant-text">${esc(turn.assistantText)}</pre>`
+    ? `<div class="assistant-text">${esc(turn.assistantText)}</div>`
     : turn.status === "queued" || turn.status === "launching" || turn.status === "running"
       ? `<div class="muted small">Waiting for provider output...</div>`
       : `<div class="muted small">No assistant text recorded.</div>`;
 
   return `
     <article class="turn-card" data-turn-id="${esc(turn.id)}">
-      <div class="turn-header">
-        <div>
-          <strong>Turn #${turn.turnNumber}</strong>
-          <span class="code-chip">${esc(turn.model)}</span>
-          ${resumedBadge}
-        </div>
-        <span class="pill ${statusPillClass(turn.status)}">${esc(statusLabel(turn.status))}</span>
-      </div>
       <div class="turn-prompt">${esc(turn.prompt)}</div>
       <div class="turn-body">
+        <div class="turn-header">
+          <span>Turn ${turn.turnNumber}${turn.resumedSession ? " · Same provider session" : ""}</span>
+          <span class="row-status" data-status="${esc(turn.status)}">${esc(statusLabel(turn.status))}</span>
+        </div>
         ${planHtml}
-        ${toolsHtml}
+        ${toolsHtml ? `<details class="work-log"><summary>Tool activity (${turn.toolCalls.length})</summary>${toolsHtml}</details>` : ""}
         ${assistantHtml}
         ${reasonHtml}
       </div>
@@ -470,6 +422,9 @@ function renderMainPane(): void {
   const autoOpen = window.location.hash === "#auto";
   autoView.classList.toggle("hidden", !autoOpen);
   document.getElementById("app")!.classList.toggle("auto-mode-open", autoOpen);
+  const autoLink = document.getElementById("auto-mode-link")!;
+  if (autoOpen) autoLink.setAttribute("aria-current", "page");
+  else autoLink.removeAttribute("aria-current");
   if (autoOpen) {
     newView.classList.add("hidden");
     threadView.classList.add("hidden");
@@ -500,20 +455,18 @@ function renderMainPane(): void {
   };
   const stage = typeof managed?.stage === "string" ? labels[managed.stage] : undefined;
   const header = document.getElementById("thread-header")!;
+  const contextOpen = header.querySelector("details")?.open ?? false;
   header.innerHTML = `
     <div class="thread-title-row">
-      <h1>${esc(thread.title)}</h1>
-      <span class="pill ${statusPillClass(thread.status)}">${esc(stage ?? statusLabel(thread.status))}</span>
+      <span class="thread-project">${esc(project.name)}</span>
+      <h1 title="${esc(thread.title)}">${esc(thread.title)}</h1>
+      <span class="row-status" data-status="${esc(thread.status)}">${esc(stage ?? statusLabel(thread.status))}</span>
     </div>
     <div class="thread-meta-row">
-      ${providerBadge(
-        thread.providerKind,
-        thread.providerKind === "live" ? "Codex · Live" : "Scripted ACP · Fixture",
-      )}
-      <span class="code-chip">${esc(project.name)}</span>
-      <span class="code-chip">${esc(thread.worktreeBranch)}</span>
-      <span class="code-chip" title="Pinned base commit">base ${esc(thread.baseCommit.slice(0, 8))}</span>
-      <span class="code-chip" title="Persisted provider session ID">session ${esc(thread.providerSessionId ?? "pending")}</span>
+      <details class="thread-context" ${contextOpen ? "open" : ""}>
+        <summary>${esc(thread.worktreeBranch)}</summary>
+        <div>Base <code>${esc(thread.baseCommit)}</code><br />Session <code>${esc(thread.providerSessionId ?? "Pending")}</code></div>
+      </details>
       ${typeof managed?.draftPrUrl === "string" && /^https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/pull|dev\.azure\.com\/[^/]+\/[^/]+\/_git\/[^/]+\/pullrequest)\/\d+$/.test(managed.draftPrUrl) ? `<a href="${esc(managed.draftPrUrl)}" class="code-chip" target="_blank" rel="noopener noreferrer">Draft PR</a>` : ""}
     </div>
   `;
@@ -535,7 +488,14 @@ function renderMainPane(): void {
   }
 
   const turnsContainer = document.getElementById("turns-container")!;
+  const openLogs = new Set([...turnsContainer.querySelectorAll(".work-log[open]")]
+    .map((log) => log.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId));
+  const nearBottom = turnsContainer.scrollHeight - turnsContainer.scrollTop - turnsContainer.clientHeight < 48;
   turnsContainer.innerHTML = turns.map(renderTurnCard).join("");
+  for (const log of turnsContainer.querySelectorAll<HTMLDetailsElement>(".work-log")) {
+    if (openLogs.has(log.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId)) log.open = true;
+  }
+  if (nearBottom) turnsContainer.scrollTop = turnsContainer.scrollHeight;
 
   const isActive =
     thread.status === "queued" ||
@@ -544,6 +504,10 @@ function renderMainPane(): void {
     thread.status === "stopping";
 
   const stopBtn = document.getElementById("stop-turn-btn") as HTMLButtonElement;
+  const reviewChanges = document.getElementById("review-changes-btn")!;
+  const fileCount = state.threadDetail.diff.files.length;
+  reviewChanges.classList.toggle("hidden", !fileCount);
+  reviewChanges.textContent = `Review ${fileCount} changed ${fileCount === 1 ? "file" : "files"}`;
   const resolveBtn = document.getElementById("resolve-unknown-btn") as HTMLButtonElement;
   const followupInput = document.getElementById("followup-input") as HTMLTextAreaElement;
   const followupSubmit = document.getElementById("followup-submit-btn") as HTMLButtonElement;
@@ -565,9 +529,9 @@ function renderMainPane(): void {
   if (thread.status === "outcome_unknown") {
     sessionHint.textContent = "Resolve Outcome unknown lock before sending follow-up prompts.";
   } else if (thread.providerSessionId && thread.sessionContinuable) {
-    sessionHint.textContent = `Follow-up continues provider session ${thread.providerSessionId}.`;
+    sessionHint.textContent = thread.providerKind === "live" ? "Codex · Same session" : "Scripted ACP · Same session";
   } else {
-    sessionHint.textContent = "Follow-up will run in the same isolated worktree.";
+    sessionHint.textContent = "";
   }
 }
 
@@ -591,9 +555,16 @@ function formatDiffHtml(unifiedDiff: string): string {
 }
 
 function renderDock(): void {
+  const planEl = document.getElementById("dock-plan")!;
   const changesEl = document.getElementById("dock-changes")!;
   const checksEl = document.getElementById("dock-checks")!;
   const capsEl = document.getElementById("dock-capabilities")!;
+  const plan = state.threadDetail?.turns.filter((turn) => turn.planSteps.length).at(-1)?.planSteps;
+  planEl.innerHTML = plan ? `
+    <h2 class="dock-title">Latest plan</h2>
+    <ul class="plan-list">
+      ${plan.map((step) => `<li><span class="row-status" data-status="${step.status === "in_progress" ? "running" : esc(step.status)}" aria-label="${esc(step.status)}"></span> ${esc(step.step)}</li>`).join("")}
+    </ul>` : '<p class="muted small">No plan reported for this thread.</p>';
 
   // Changes pane
   if (!state.threadDetail) {
@@ -624,7 +595,7 @@ function renderDock(): void {
         </div>
         <button id="refresh-diff-btn" class="btn btn-sm" type="button">Refresh</button>
       </div>
-      <div class="small muted">Worktree: <span class="code-chip">${esc(thread.worktreePath)}</span></div>
+      <details class="muted small worktree-detail"><summary>Worktree path</summary><code>${esc(thread.worktreePath)}</code></details>
       ${filesHtml}
       ${formatDiffHtml(diff.unifiedDiff)}
     `;
@@ -635,6 +606,8 @@ function renderDock(): void {
     checksEl.innerHTML = `<div class="muted small">Open or start a thread to run configured repository checks and view check evidence.</div>`;
   } else {
     const { project, checks, reviews } = state.threadDetail;
+    const previousLogs = new Map([...checksEl.querySelectorAll<HTMLDetailsElement>("details[data-check-id]")]
+      .map((log) => [log.dataset.checkId, log.open]));
     const checksHtml =
       checks.length === 0
         ? `<div class="muted small">No checks run on this worktree yet.</div>`
@@ -645,17 +618,16 @@ function renderDock(): void {
               <div class="dock-toolbar">
                 <div>
                   <span class="pill ${chk.passed ? "pill-green" : "pill-red"}">${chk.passed ? "Passed" : "Failed"} (exit ${chk.exitCode})</span>
-                  ${chk.stale ? `<span class="pill pill-amber">Stale — worktree changed</span>` : `<span class="pill pill-blue">Matches current diff</span>`}
+                  ${chk.stale ? `<span class="pill pill-amber">Stale</span>` : `<span class="small muted">Matches current diff</span>`}
                 </div>
                 <span class="small muted">${chk.durationMs}ms</span>
               </div>
-              <div class="small muted">
-                <span class="code-chip">${esc(chk.commandLabel)}</span>
-                <span class="code-chip">cmd ${esc(chk.commandId.slice(0, 14))}</span>
-                <span class="code-chip">fp ${esc(chk.worktreeFingerprint.slice(0, 10))}</span>
-              </div>
-              ${chk.stdout.trim() ? `<pre class="log-pre">${esc(chk.stdout.trim())}</pre>` : ""}
-              ${chk.stderr.trim() ? `<pre class="log-pre">${esc(chk.stderr.trim())}</pre>` : ""}
+              <details class="check-output" data-check-id="${esc(chk.id)}" ${(previousLogs.get(chk.id) ?? !chk.passed) ? "open" : ""}>
+                <summary>${esc(chk.commandLabel)} output</summary>
+                ${chk.stdout.trim() ? `<pre class="log-pre">${esc(chk.stdout.trim())}</pre>` : ""}
+                ${chk.stderr.trim() ? `<pre class="log-pre">${esc(chk.stderr.trim())}</pre>` : ""}
+                <div class="small muted">Command <code>${esc(chk.commandId)}</code><br />Fingerprint <code>${esc(chk.worktreeFingerprint)}</code></div>
+              </details>
             </div>
           `,
             )
@@ -733,11 +705,17 @@ function renderDock(): void {
 }
 
 function syncDockVisibility(): void {
+  const app = document.getElementById("app")!;
+  const dockToggle = document.getElementById("toggle-dock-btn")!;
+  dockToggle.setAttribute("aria-expanded", String(state.dockOpen && !app.classList.contains("auto-mode-open")));
+  dockToggle.classList.toggle("hidden", app.classList.contains("auto-mode-open"));
+  app.classList.toggle("workspace-open", state.dockOpen);
   const tabs = document.querySelectorAll<HTMLButtonElement>(".dock-tab");
   tabs.forEach((t) => {
     t.classList.toggle("active", t.dataset.dock === state.activeDockTab);
   });
-  const sections: Array<[string, "changes" | "checks" | "capabilities"]> = [
+  const sections: Array<[string, WorkspaceTab]> = [
+    ["dock-plan", "plan"],
     ["dock-changes", "changes"],
     ["dock-checks", "checks"],
     ["dock-capabilities", "capabilities"],
@@ -784,6 +762,7 @@ async function loadThreadDetail(threadId: string): Promise<void> {
   const detail = await apiGet<ThreadDetail>(
     `/api/threads/${encodeURIComponent(threadId)}`,
   );
+  if (!state.threadDetail && state.activeDockTab === "capabilities") state.activeDockTab = "changes";
   state.selectedThreadId = threadId;
   state.selectedProjectId = detail.thread.projectId;
   state.threadDetail = detail;
@@ -867,6 +846,7 @@ function applyJournalEvent(ev: JournalEvent): void {
       if (turn && Array.isArray(ev.payload.steps)) {
         turn.planSteps = ev.payload.steps as TurnRecord["planSteps"];
         renderMainPane();
+        renderDock();
         renderHostStatus();
         return;
       }
@@ -956,6 +936,31 @@ function closeMobileSidebar(): void {
 }
 
 function bindEvents(): void {
+  for (const id of ["new-prompt-input", "followup-input"]) {
+    const input = document.getElementById(id) as HTMLTextAreaElement;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+        event.preventDefault();
+        input.form?.requestSubmit();
+      }
+    });
+  }
+  document.getElementById("review-changes-btn")!.addEventListener("click", () => {
+    state.dockOpen = true;
+    state.activeDockTab = "changes";
+    if (window.matchMedia("(max-width: 960px)").matches) state.mobilePane = "changes";
+    syncDockVisibility();
+  });
+  document.getElementById("toggle-dock-btn")!.addEventListener("click", () => {
+    state.dockOpen = !state.dockOpen;
+    if (!state.threadDetail && state.dockOpen) state.activeDockTab = "capabilities";
+    syncDockVisibility();
+  });
+  document.getElementById("thread-search")!.addEventListener("input", (event) => {
+    state.threadSearch = (event.currentTarget as HTMLInputElement).value;
+    renderSidebar();
+  });
+  document.getElementById("auto-mode-link")!.addEventListener("click", closeMobileSidebar);
   document.getElementById("project-scm")!.addEventListener("toggle", renderProjectScm);
   // Mobile sidebar toggle
   document.getElementById("mobile-menu-btn")!.addEventListener("click", () => {
@@ -969,6 +974,7 @@ function bindEvents(): void {
   const goNewThread = () => {
     state.selectedThreadId = null;
     state.threadDetail = null;
+    state.dockOpen = false;
     state.mobilePane = "thread";
     setHashThreadId(null);
     setError(null);
@@ -1040,6 +1046,11 @@ function bindEvents(): void {
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
+  });
+
+  document.getElementById("new-project-select")!.addEventListener("change", (event) => {
+    state.selectedProjectId = (event.currentTarget as HTMLSelectElement).value;
+    renderSidebar();
   });
 
   // Provider change in New Thread form

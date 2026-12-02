@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Neokod v2 — Threads Workbench</title>
+    <title>Neokod</title>
     <link rel="stylesheet" href="/assets/styles.css" />
     <link rel="stylesheet" href="/assets/auto-mode.css" />
   </head>
@@ -15,38 +15,35 @@
             &#9776;
           </button>
           <a href="#" id="brand-link" class="brand">
-            <span class="brand-dot"></span>
+            <span class="brand-mark" aria-hidden="true">N</span>
             <span class="brand-name">Neokod</span>
-            <span class="brand-tag">v2 Threads</span>
           </a>
         </div>
         <div class="topbar-right">
-          <a href="#auto" id="auto-mode-link" class="btn btn-ghost btn-sm">Auto Mode</a>
-          <span id="host-status-pill" class="pill pill-muted" title="WebSocket cursor sync status">
-            Connecting...
-          </span>
+          <span id="host-status-pill" class="connection-status" role="status">Connecting…</span>
+          <button id="toggle-dock-btn" class="btn btn-ghost btn-sm desktop-only" type="button" aria-controls="dock-pane" aria-expanded="false">Workspace</button>
         </div>
       </header>
 
       <div id="mobile-pane-tabs" class="mobile-tabs mobile-only" role="tablist">
         <button class="mobile-tab active" data-pane="thread" type="button">Thread</button>
+        <button class="mobile-tab" data-pane="plan" type="button">Plan</button>
         <button class="mobile-tab" data-pane="changes" type="button">Changes</button>
-        <button class="mobile-tab" data-pane="checks" type="button">Checks</button>
+        <button class="mobile-tab" data-pane="checks" type="button">Review</button>
         <button class="mobile-tab" data-pane="capabilities" type="button">Providers</button>
       </div>
 
       <div class="workspace-grid">
         <aside id="sidebar" class="sidebar">
           <div class="sidebar-actions">
-            <button id="new-thread-btn" class="btn btn-primary btn-full" type="button">
-              + New Thread
-            </button>
+            <button id="new-thread-btn" class="nav-item" type="button"><span aria-hidden="true">＋</span> New thread</button>
+            <a href="#auto" id="auto-mode-link" class="nav-item"><span aria-hidden="true">↻</span> Auto Mode</a>
           </div>
 
           <section class="sidebar-section">
             <div class="section-header">
               <h2>Projects</h2>
-              <button id="toggle-add-project-btn" class="link-btn" type="button">+ Add repo</button>
+              <button id="toggle-add-project-btn" class="link-btn" type="button">Add repo</button>
             </div>
             <div id="add-project-panel" class="add-project-panel hidden">
               <form id="add-project-form" class="compact-form">
@@ -79,7 +76,7 @@
           </section>
 
           <details class="sidebar-section" id="project-scm">
-            <summary>Source control</summary>
+            <summary>Pull requests</summary>
             <div id="project-scm-content" class="small muted" aria-live="polite"></div>
           </details>
           <section class="sidebar-section sidebar-threads">
@@ -87,6 +84,7 @@
               <h2>Threads</h2>
               <span id="thread-count" class="count-badge">0</span>
             </div>
+            <input id="thread-search" type="search" aria-label="Search threads" placeholder="Search threads" />
             <ul id="thread-list" class="item-list"></ul>
           </section>
         </aside>
@@ -96,15 +94,14 @@
           <div id="auto-mode-view" class="hidden"></div>
 
           <section id="new-thread-view" class="new-thread-view">
-            <div class="panel-card composer-card">
+            <div class="composer-card">
               <div class="card-header">
-                <h1>Start a Thread</h1>
-                <p class="muted">
-                  Each thread runs in an isolated per-thread Git worktree so your main checkout stays clean.
-                </p>
+                <h1>New thread</h1>
               </div>
               <form id="new-thread-form" class="composer-form">
-                <div class="grid-two">
+                <textarea id="new-prompt-input" rows="3" aria-label="Prompt"
+                  placeholder="What do you want to work on?" required></textarea>
+                <div class="composer-footer">
                   <label class="field">
                     <span>Project</span>
                     <select id="new-project-select" required></select>
@@ -113,38 +110,16 @@
                     <span>Provider</span>
                     <select id="new-provider-select" required></select>
                   </label>
-                </div>
-
-                <div class="grid-two">
                   <label class="field">
                     <span>Model</span>
                     <select id="new-model-select" required></select>
                   </label>
-                  <div class="field">
-                    <span>Provider status</span>
-                    <div id="new-provider-summary" class="provider-summary-box">Loading...</div>
-                  </div>
-                </div>
-
-                <label class="field">
-                  <span>Prompt</span>
-                  <textarea
-                    id="new-prompt-input"
-                    rows="5"
-                    placeholder="Describe the change or question for this thread..."
-                    required
-                  ></textarea>
-                </label>
-
-                <div class="composer-footer">
-                  <span class="muted small">
-                    Commands carry a durable ID; reconnecting will never duplicate a submission.
-                  </span>
-                  <button id="start-thread-submit" class="btn btn-primary" type="submit">
-                    Start Thread
+                  <button id="start-thread-submit" class="btn btn-primary send-btn" type="submit" aria-label="Start thread" title="Start thread">
+                    <span aria-hidden="true">↑</span>
                   </button>
                 </div>
               </form>
+              <div id="new-provider-summary" class="provider-summary-box" role="status"></div>
             </div>
           </section>
 
@@ -156,6 +131,7 @@
               <div class="followup-meta">
                 <span id="followup-session-hint" class="muted small"></span>
                 <div class="followup-actions-inline">
+                  <button id="review-changes-btn" class="btn btn-ghost btn-sm hidden" type="button">Review changes</button>
                   <button id="stop-turn-btn" class="btn btn-danger btn-sm hidden" type="button">
                     Stop Turn
                   </button>
@@ -168,10 +144,11 @@
                 <textarea
                   id="followup-input"
                   rows="2"
-                  placeholder="Send a follow-up prompt on this thread..."
+                  aria-label="Follow-up prompt"
+                  placeholder="Send a follow-up…"
                 ></textarea>
-                <button id="followup-submit-btn" class="btn btn-primary" type="submit">
-                  Send
+                <button id="followup-submit-btn" class="btn btn-primary send-btn" type="submit" aria-label="Send" title="Send">
+                  <span aria-hidden="true">↑</span>
                 </button>
               </div>
             </form>
@@ -180,10 +157,12 @@
 
         <aside id="dock-pane" class="dock-pane">
           <div class="dock-tabs desktop-only" role="tablist">
+            <button class="dock-tab" data-dock="plan" type="button">Plan</button>
             <button class="dock-tab active" data-dock="changes" type="button">Changes</button>
-            <button class="dock-tab" data-dock="checks" type="button">Checks</button>
+            <button class="dock-tab" data-dock="checks" type="button">Checks &amp; review</button>
             <button class="dock-tab" data-dock="capabilities" type="button">Providers</button>
           </div>
+          <div id="dock-plan" class="dock-section"></div>
           <div id="dock-changes" class="dock-section active"></div>
           <div id="dock-checks" class="dock-section"></div>
           <div id="dock-capabilities" class="dock-section"></div>

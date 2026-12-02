@@ -30,7 +30,7 @@ For Jira Cloud, set `NEOKOD_JIRA_URL`, `NEOKOD_JIRA_EMAIL` and `NEOKOD_JIRA_API_
 
 ## Source control
 
-Select a project in **Threads** and expand **Source control** to open its repository or browse up to 30 open pull requests from its Git origin. Public GitHub repositories can be listed without a token. For private GitHub repositories set `NEOKOD_GITHUB_TOKEN`. For Azure DevOps Services set `NEOKOD_AZURE_DEVOPS_PAT`. Open a pull request in its provider to review, comment or merge.
+Select a project and expand **Pull requests** in the sidebar to open its repository or browse up to 30 open pull requests from its Git origin. Public GitHub repositories can be listed without a token. For private GitHub repositories set `NEOKOD_GITHUB_TOKEN`. For Azure DevOps Services set `NEOKOD_AZURE_DEVOPS_PAT`. Open a pull request in its provider to review, comment or merge.
 
 With live Jira configured, opt a project into draft publication after its checks and review pass.
 
