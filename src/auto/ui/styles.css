@@ -21,13 +21,13 @@
 .neokod-auto h1 { font-size: 1.5rem; }
 .neokod-auto h2 { font-size: 1.125rem; }
 .neokod-auto h3 { font-size: 0.95rem; }
+.neokod-auto a { color: var(--auto-accent); }
 .neokod-auto .auto-muted { color: var(--auto-muted); }
 .neokod-auto [role="alert"]:not(:empty) { color: var(--red, #b42318); }
 .neokod-auto :is([role="alert"], [role="status"]):empty { display: none; }
 
 .neokod-auto .auto-section {
-  border: 1px solid var(--auto-border);
-  border-radius: 0.75rem;
+  border-top: 1px solid var(--auto-border);
   display: grid;
   gap: 1rem;
   padding: 1rem;
@@ -66,7 +66,7 @@
 .neokod-auto textarea { resize: vertical; }
 .neokod-auto button:enabled { cursor: pointer; }
 .neokod-auto button:disabled { opacity: 0.54; }
-.neokod-auto button[data-primary] { color: var(--auto-accent); border-color: var(--auto-accent); }
+.neokod-auto button[data-primary] { color: var(--bg, Canvas); background: var(--text, CanvasText); }
 .neokod-auto :is(button, a, input, textarea, select):focus-visible {
   outline: 2px solid var(--auto-accent);
   outline-offset: 2px;
