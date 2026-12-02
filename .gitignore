@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.neokod-data/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

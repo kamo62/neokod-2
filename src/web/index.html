@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Neokod v2 — Threads Workbench</title>
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <link rel="stylesheet" href="/assets/auto-mode.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle threads sidebar">
+            &#9776;
+          </button>
+          <a href="#" id="brand-link" class="brand">
+            <span class="brand-dot"></span>
+            <span class="brand-name">Neokod</span>
+            <span class="brand-tag">v2 Threads</span>
+          </a>
+        </div>
+        <div class="topbar-right">
+          <a href="#auto" id="auto-mode-link" class="btn btn-ghost btn-sm">Auto Mode</a>
+          <span id="host-status-pill" class="pill pill-muted" title="WebSocket cursor sync status">
+            Connecting...
+          </span>
+        </div>
+      </header>
+
+      <div id="mobile-pane-tabs" class="mobile-tabs mobile-only" role="tablist">
+        <button class="mobile-tab active" data-pane="thread" type="button">Thread</button>
+        <button class="mobile-tab" data-pane="changes" type="button">Changes</button>
+        <button class="mobile-tab" data-pane="checks" type="button">Checks</button>
+        <button class="mobile-tab" data-pane="capabilities" type="button">Providers</button>
+      </div>
+
+      <div class="workspace-grid">
+        <aside id="sidebar" class="sidebar">
+          <div class="sidebar-actions">
+            <button id="new-thread-btn" class="btn btn-primary btn-full" type="button">
+              + New Thread
+            </button>
+          </div>
+
+          <section class="sidebar-section">
+            <div class="section-header">
+              <h2>Projects</h2>
+              <button id="toggle-add-project-btn" class="link-btn" type="button">+ Add repo</button>
+            </div>
+            <div id="add-project-panel" class="add-project-panel hidden">
+              <form id="add-project-form" class="compact-form">
+                <label class="field">
+                  <span>Local Git path</span>
+                  <input
+                    id="add-project-path"
+                    type="text"
+                    placeholder="/path/to/local/git-repo"
+                    required
+                  />
+                </label>
+                <label class="field">
+                  <span>Display name (optional)</span>
+                  <input id="add-project-name" type="text" placeholder="my-service" />
+                </label>
+                <label class="field">
+                  <span>Named check preset</span>
+                  <select id="add-project-preset"></select>
+                </label>
+                <div class="form-hint" id="allowed-roots-hint"></div>
+                <div id="add-project-error" class="inline-error hidden"></div>
+                <div class="form-row">
+                  <button class="btn btn-primary btn-sm" type="submit">Register</button>
+                  <button id="cancel-add-project-btn" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+                </div>
+              </form>
+            </div>
+            <ul id="project-list" class="item-list"></ul>
+          </section>
+
+          <details class="sidebar-section" id="project-scm">
+            <summary>Source control</summary>
+            <div id="project-scm-content" class="small muted" aria-live="polite"></div>
+          </details>
+          <section class="sidebar-section sidebar-threads">
+            <div class="section-header">
+              <h2>Threads</h2>
+              <span id="thread-count" class="count-badge">0</span>
+            </div>
+            <ul id="thread-list" class="item-list"></ul>
+          </section>
+        </aside>
+
+        <main id="main-pane" class="main-pane active-mobile-pane">
+          <div id="error-banner" class="error-banner hidden"></div>
+          <div id="auto-mode-view" class="hidden"></div>
+
+          <section id="new-thread-view" class="new-thread-view">
+            <div class="panel-card composer-card">
+              <div class="card-header">
+                <h1>Start a Thread</h1>
+                <p class="muted">
+                  Each thread runs in an isolated per-thread Git worktree so your main checkout stays clean.
+                </p>
+              </div>
+              <form id="new-thread-form" class="composer-form">
+                <div class="grid-two">
+                  <label class="field">
+                    <span>Project</span>
+                    <select id="new-project-select" required></select>
+                  </label>
+                  <label class="field">
+                    <span>Provider</span>
+                    <select id="new-provider-select" required></select>
+                  </label>
+                </div>
+
+                <div class="grid-two">
+                  <label class="field">
+                    <span>Model</span>
+                    <select id="new-model-select" required></select>
+                  </label>
+                  <div class="field">
+                    <span>Provider status</span>
+                    <div id="new-provider-summary" class="provider-summary-box">Loading...</div>
+                  </div>
+                </div>
+
+                <label class="field">
+                  <span>Prompt</span>
+                  <textarea
+                    id="new-prompt-input"
+                    rows="5"
+                    placeholder="Describe the change or question for this thread..."
+                    required
+                  ></textarea>
+                </label>
+
+                <div class="composer-footer">
+                  <span class="muted small">
+                    Commands carry a durable ID; reconnecting will never duplicate a submission.
+                  </span>
+                  <button id="start-thread-submit" class="btn btn-primary" type="submit">
+                    Start Thread
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <section id="thread-view" class="thread-view hidden">
+            <div id="thread-header" class="thread-header"></div>
+            <div id="thread-alert" class="thread-alert hidden"></div>
+            <div id="turns-container" class="turns-container"></div>
+            <form id="followup-form" class="followup-bar">
+              <div class="followup-meta">
+                <span id="followup-session-hint" class="muted small"></span>
+                <div class="followup-actions-inline">
+                  <button id="stop-turn-btn" class="btn btn-danger btn-sm hidden" type="button">
+                    Stop Turn
+                  </button>
+                  <button id="resolve-unknown-btn" class="btn btn-warn btn-sm hidden" type="button">
+                    Acknowledge Outcome Unknown
+                  </button>
+                </div>
+              </div>
+              <div class="followup-input-row">
+                <textarea
+                  id="followup-input"
+                  rows="2"
+                  placeholder="Send a follow-up prompt on this thread..."
+                ></textarea>
+                <button id="followup-submit-btn" class="btn btn-primary" type="submit">
+                  Send
+                </button>
+              </div>
+            </form>
+          </section>
+        </main>
+
+        <aside id="dock-pane" class="dock-pane">
+          <div class="dock-tabs desktop-only" role="tablist">
+            <button class="dock-tab active" data-dock="changes" type="button">Changes</button>
+            <button class="dock-tab" data-dock="checks" type="button">Checks</button>
+            <button class="dock-tab" data-dock="capabilities" type="button">Providers</button>
+          </div>
+          <div id="dock-changes" class="dock-section active"></div>
+          <div id="dock-checks" class="dock-section"></div>
+          <div id="dock-capabilities" class="dock-section"></div>
+        </aside>
+      </div>
+    </div>
+
+    <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
+    <script type="module" src="/assets/app.js"></script>
+  </body>
+</html>

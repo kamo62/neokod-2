@@ -1,0 +1,94 @@
+.neokod-auto {
+  --auto-border: var(--border-color, var(--border, #d0d5dd));
+  --auto-muted: var(--text-muted, GrayText);
+  --auto-surface: var(--surface, Canvas);
+  --auto-accent: var(--accent, LinkText);
+  box-sizing: border-box;
+  container-type: inline-size;
+  display: grid;
+  gap: 1.25rem;
+  padding: clamp(1rem, 2vw, 2rem);
+  width: 100%;
+  max-width: 75rem;
+  margin-inline: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.neokod-auto [hidden] { display: none !important; }
+.neokod-auto * { box-sizing: border-box; }
+.neokod-auto :is(h1, h2, h3, p) { margin: 0; }
+.neokod-auto h1 { font-size: 1.5rem; }
+.neokod-auto h2 { font-size: 1.125rem; }
+.neokod-auto h3 { font-size: 0.95rem; }
+.neokod-auto .auto-muted { color: var(--auto-muted); }
+.neokod-auto [role="alert"]:not(:empty) { color: var(--red, #b42318); }
+.neokod-auto :is([role="alert"], [role="status"]):empty { display: none; }
+
+.neokod-auto .auto-section {
+  border: 1px solid var(--auto-border);
+  border-radius: 0.75rem;
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  min-width: 0;
+}
+
+.neokod-auto summary { cursor: pointer; }
+.neokod-auto .auto-setup { display: block; }
+.neokod-auto .auto-setup > summary { font-size: 1.125rem; font-weight: 600; }
+.neokod-auto .auto-setup > form { margin-top: 1rem; }
+.neokod-auto .auto-preview:empty { display: none; }
+
+.neokod-auto :is(.auto-fields, .auto-form, .auto-policy-list, .auto-preview, .auto-queue) {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.neokod-auto .auto-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.neokod-auto .auto-field { display: grid; align-content: start; gap: 0.35rem; min-width: 0; }
+.neokod-auto .auto-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+.neokod-auto .auto-section-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+.neokod-auto .auto-wide { grid-column: 1 / -1; }
+
+.neokod-auto :is(input:not([type="checkbox"]), select, textarea, button) {
+  border-radius: 0.4rem;
+  border: 1px solid var(--auto-border);
+  min-height: 2.5rem;
+  padding: 0.4rem 0.65rem;
+  font: inherit;
+  color: inherit;
+  background: var(--auto-surface);
+}
+
+.neokod-auto :is(input:not([type="checkbox"]), select, textarea) { width: 100%; }
+.neokod-auto textarea { resize: vertical; }
+.neokod-auto button:enabled { cursor: pointer; }
+.neokod-auto button:disabled { opacity: 0.54; }
+.neokod-auto button[data-primary] { color: var(--auto-accent); border-color: var(--auto-accent); }
+.neokod-auto :is(button, a, input, textarea, select):focus-visible {
+  outline: 2px solid var(--auto-accent);
+  outline-offset: 2px;
+}
+
+.neokod-auto .auto-rows { list-style: none; padding: 0; margin: 0; }
+.neokod-auto .auto-row {
+  border-top: 1px solid var(--auto-border);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding-block: 0.65rem;
+  overflow-wrap: anywhere;
+}
+
+.neokod-auto .auto-summary { display: grid; gap: 0.3rem; }
+.neokod-auto .auto-summary :is(p, span) { font-size: 0.875rem; }
+.neokod-auto .auto-group { display: grid; gap: 0.3rem; }
+
+@container (max-width: 36rem) {
+  .neokod-auto .auto-fields { grid-template-columns: minmax(0, 1fr); }
+  .neokod-auto .auto-section { padding: 0.75rem; }
+}
