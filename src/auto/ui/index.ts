@@ -33,13 +33,24 @@ const queueStates: AutoQueueState[] = ["needs_attention", "running", "queued", "
 
 const markup = `
   <header class="auto-section-head">
-    <div><h1>Auto Mode</h1><p class="auto-muted" data-tracker></p></div>
-    <button type="button" data-refresh>Refresh</button>
+    <div><h2>Queue</h2><p class="auto-muted" data-tracker></p></div>
+    <div class="auto-actions">
+      <button type="button" data-refresh>Refresh</button>
+      <button type="button" data-open-batch hidden>Queue tickets</button>
+      <button type="button" data-open-policies hidden>Policies</button>
+    </div>
   </header>
   <p role="alert" data-error></p>
   <p role="status" data-status>Loading Auto Mode…</p>
-  <details class="auto-section auto-setup" data-setup open hidden>
-    <summary>Set up a policy</summary>
+  <section aria-label="Auto Mode queue" data-queue-section hidden>
+    <div class="auto-queue" data-queue></div>
+  </section>
+  <details class="auto-section" data-policy-section hidden>
+    <summary>Policies</summary>
+    <div class="auto-policy-list" data-policies></div>
+    <div class="auto-preview" data-policy-preview aria-live="polite"></div>
+    <details class="auto-setup" data-setup>
+      <summary>Set up a policy</summary>
     <form class="auto-form" data-policy-form>
       <div class="auto-fields">
         <label class="auto-field">Policy name<input name="name" required maxlength="120"></label>
@@ -69,14 +80,10 @@ const markup = `
         <button type="button" data-primary data-save-policy>Save policy</button>
       </div>
     </form>
+    </details>
   </details>
-  <section class="auto-section" aria-label="Saved policies" data-saved hidden>
-    <h2>Policies</h2>
-    <div class="auto-policy-list" data-policies></div>
-    <div class="auto-preview" data-policy-preview aria-live="polite"></div>
-  </section>
-  <section class="auto-section" aria-label="One-off ticket batch" data-batch hidden>
-    <h2>Queue Jira tickets</h2>
+  <details class="auto-section" data-batch hidden>
+    <summary>Queue Jira tickets</summary>
     <form class="auto-form" data-batch-form>
       <div class="auto-fields">
         <label class="auto-field">Policy<select name="policyId" required></select></label>
@@ -88,11 +95,7 @@ const markup = `
       </div>
     </form>
     <div class="auto-preview" data-batch-preview aria-live="polite"></div>
-  </section>
-  <section class="auto-section" aria-label="Auto Mode queue" data-queue-section hidden>
-    <h2>Queue</h2>
-    <div class="auto-queue" data-queue></div>
-  </section>
+  </details>
 `;
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
@@ -163,6 +166,8 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
     return node;
   };
   const field = <T extends HTMLElement>(name: string): T => find<T>(`[name="${name}"]`);
+  const policySection = find<HTMLDetailsElement>("[data-policy-section]");
+  const batchSection = find<HTMLDetailsElement>("[data-batch]");
   const setup = find<HTMLDetailsElement>("[data-setup]");
   const status = find("[data-status]");
   const error = find("[data-error]");
@@ -251,6 +256,7 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
     saveButton.disabled = busy || Boolean(draft.filterId && previewedPolicyInput !== JSON.stringify(draft));
     submitBatch.disabled = busy || !previewedBatch?.selected.size || previewedBatch.key !== readBatch().key;
     find<HTMLButtonElement>("[data-refresh]").disabled = busy;
+    find<HTMLButtonElement>("[data-open-batch]").disabled = !policies.length;
     for (const button of panel.querySelectorAll<HTMLButtonElement>("[data-action], [data-batch-form] button[type=submit]")) {
       button.disabled = busy;
     }
@@ -260,7 +266,7 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
     config = next;
     find("[data-tracker]").textContent = next.trackerLabel ?? "";
     const available = next.available !== false;
-    for (const section of ["[data-setup]", "[data-saved]", "[data-batch]", "[data-queue-section]"]) {
+    for (const section of ["[data-policy-section]", "[data-batch]", "[data-queue-section]", "[data-open-batch]", "[data-open-policies]"]) {
       find(section).hidden = !available;
     }
     if (!available) {
@@ -369,7 +375,6 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
   function renderPolicies(force = false): void {
     const version = JSON.stringify([policies, [...previewedPolicies]]);
     if (!force && version === policyVersion) return;
-    if (!policyVersion) setup.open = policies.length === 0;
     policyVersion = version;
     const root = find("[data-policies]");
     replaceOptions(field("policyId"), policies.map((policy) => ({
@@ -431,6 +436,7 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
       const items = queue.filter((item) => item.state === state);
       if (!items.length) continue;
       const group = element("section", "auto-group");
+      if (state === "needs_attention") group.dataset.attention = "";
       const list = element("ul", "auto-rows");
       group.append(element("h3", undefined, `${stateLabels[state]} (${items.length})`), list);
       for (const item of items) {
@@ -528,6 +534,17 @@ export function mountAutoMode(container: HTMLElement, options: MountOptions = {}
     updateButtons();
   }
 
+  find("[data-open-policies]").addEventListener("click", () => {
+    policySection.open = true;
+    if (!policies.length) setup.open = true;
+    policySection.scrollIntoView({ block: "nearest" });
+    policySection.querySelector("summary")?.focus({ preventScroll: true });
+  });
+  find("[data-open-batch]").addEventListener("click", () => {
+    batchSection.open = true;
+    batchSection.scrollIntoView({ block: "nearest" });
+    field("policyId").focus({ preventScroll: true });
+  });
   for (const control of ["projectId", "implementer", "reviewer"] as const) {
     field(control).addEventListener("change", () => {
       if (control === "projectId") selectProject();

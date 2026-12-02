@@ -417,6 +417,19 @@ export class JournalStore {
     return row ? mapEvent(row) : null;
   }
 
+  listManagedThreadsNeedingAttention(): string[] {
+    return this.db.query<{ thread_id: string }, []>(`
+      SELECT t.id AS thread_id FROM threads t
+      WHERE t.source_kind = 'issue' AND (
+        SELECT json_extract(e.payload_json, '$.stage') FROM events e
+        WHERE e.thread_id = t.id AND e.type = 'auto.event'
+          AND json_extract(e.payload_json, '$.kind') = 'stage'
+          AND e.turn_id = (SELECT id FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1)
+        ORDER BY e.seq DESC LIMIT 1
+      ) IN ('unknown', 'publication_unknown', 'held')
+    `).all().map((row) => row.thread_id);
+  }
+
   // Projects
 
   listProjects(): ProjectRecord[] {

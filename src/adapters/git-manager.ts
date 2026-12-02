@@ -467,22 +467,22 @@ export class LocalGitManager implements GitPort {
       await Promise.all([
         git(["rev-parse", "HEAD"], worktreePath),
         git(["status", "--porcelain=v1"], worktreePath),
-        git(["diff", "--no-ext-diff", "--name-status", baseCommit], worktreePath),
-        git(["diff", "--no-ext-diff", "--numstat", baseCommit], worktreePath),
+        git(["diff", "--no-ext-diff", "--name-status", "-z", baseCommit], worktreePath),
+        git(["diff", "--no-ext-diff", "--numstat", "-z", baseCommit], worktreePath),
         git(["diff", "--no-ext-diff", baseCommit], worktreePath),
-        git(["ls-files", "--others", "--exclude-standard"], worktreePath),
+        git(["ls-files", "--others", "--exclude-standard", "-z"], worktreePath),
       ]);
 
     const headCommit = headRes.exitCode === 0 ? headRes.stdout.trim() : baseCommit;
     const dirty = statusRes.stdout.trim().length > 0;
 
     const statusByPath = new Map<string, DiffFileEntry["status"]>();
-    for (const line of nameStatusRes.stdout.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      const parts = trimmed.split("\t");
-      const code = parts[0] ?? "";
-      const filePath = parts[parts.length - 1] ?? "";
+    const nameStatus = nameStatusRes.stdout.split("\0");
+    for (let i = 0; i < nameStatus.length; i++) {
+      const code = nameStatus[i]!;
+      if (!code) continue;
+      if (/^[RC]/.test(code)) i++; // Skip the original path in rename and copy records.
+      const filePath = nameStatus[++i];
       if (!filePath) continue;
       if (code.startsWith("A")) statusByPath.set(filePath, "added");
       else if (code.startsWith("D")) statusByPath.set(filePath, "deleted");
@@ -491,41 +491,38 @@ export class LocalGitManager implements GitPort {
     }
 
     const files: DiffFileEntry[] = [];
-    for (const line of numstatRes.stdout.split("\n")) {
-      if (!line.trim()) continue;
-      const parts = line.split("\t");
-      if (parts.length < 3) continue;
-      const adds = parts[0] === "-" ? 0 : Number.parseInt(parts[0] ?? "0", 10) || 0;
-      const dels = parts[1] === "-" ? 0 : Number.parseInt(parts[1] ?? "0", 10) || 0;
-      const filePath = parts.slice(2).join("\t");
+    const numstat = numstatRes.stdout.split("\0");
+    const patch = diffRes.stdout.trimEnd();
+    const patchStarts = [...patch.matchAll(/^diff --git /gm)].map(({ index }) => index);
+    for (let i = 0; i < numstat.length; i++) {
+      const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(numstat[i]!);
+      if (!match) continue;
+      const filePath = match[3] || numstat[i += 2]!; // An empty path introduces two rename paths.
       files.push({
         path: filePath,
         status: statusByPath.get(filePath) ?? "modified",
-        additions: adds,
-        deletions: dels,
+        additions: Number(match[1]) || 0,
+        deletions: Number(match[2]) || 0,
+      });
+    }
+    // Git emits the tracked patch and numstat in the same order for this comparison.
+    if (patchStarts.length === files.length) {
+      files.forEach((file, index) => {
+        file.patchRange = [patchStarts[index]!, patchStarts[index + 1] ?? patch.length];
       });
     }
 
-    const diffSections: string[] = [];
-    if (diffRes.stdout.trim()) {
-      diffSections.push(diffRes.stdout.trimEnd());
-    }
+    const diffSections = patch ? [patch] : [];
+    let offset = patch.length;
 
     // Include untracked files cleanly without modifying the git index
-    for (const rawRelPath of untrackedRes.stdout.split("\n")) {
-      const relPath = rawRelPath.trim();
+    for (const relPath of untrackedRes.stdout.split("\0")) {
       if (!relPath) continue;
       const absFile = join(worktreePath, relPath);
       if (!existsSync(absFile)) continue;
       try {
         const content = readFileSync(absFile, "utf8");
         const lines = content.length === 0 ? [] : content.replace(/\n$/, "").split("\n");
-        files.push({
-          path: relPath,
-          status: "untracked",
-          additions: lines.length,
-          deletions: 0,
-        });
         const header = [
           `diff --git a/${relPath} b/${relPath}`,
           "new file mode 100644",
@@ -534,6 +531,15 @@ export class LocalGitManager implements GitPort {
           `@@ -0,0 +1,${lines.length} @@`,
           ...lines.map((l) => `+${l}`),
         ].join("\n");
+        if (diffSections.length) offset += 2;
+        files.push({
+          path: relPath,
+          status: "untracked",
+          additions: lines.length,
+          deletions: 0,
+          patchRange: [offset, offset + header.length],
+        });
+        offset += header.length;
         diffSections.push(header);
       } catch {
         // Binary or unreadable file: record metadata only

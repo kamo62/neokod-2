@@ -422,6 +422,8 @@ export class CodexAppServerAdapter implements ProviderAdapter {
     let activeTurnId: string | null = null;
     let resumedSession = false;
     let assistantText = "";
+    let lastMessageId: string | undefined;
+    const seenMessages = new Set<string>();
     let interruptRequested = false;
     let startSent = false;
     let settled = false;
@@ -464,6 +466,17 @@ export class CodexAppServerAdapter implements ProviderAdapter {
       }
     });
 
+    const appendMessage = (text: string, itemId: string | undefined) => {
+      if (!text) return;
+      const delta = itemId && lastMessageId && itemId !== lastMessageId ? `\n\n${text}` : text;
+      if (itemId) {
+        lastMessageId = itemId;
+        seenMessages.add(itemId);
+      }
+      assistantText += delta;
+      request.callbacks.onAssistantDelta(delta);
+    };
+
     const onNotification = (method: string, params: Record<string, unknown>) => {
       if (settled) return;
       if (typeof params.threadId === "string" && params.threadId !== activeThreadId) return;
@@ -471,10 +484,8 @@ export class CodexAppServerAdapter implements ProviderAdapter {
 
       if (method === "item/agentMessage/delta") {
         const delta = typeof params.delta === "string" ? params.delta : "";
-        if (delta) {
-          assistantText += delta;
-          request.callbacks.onAssistantDelta(delta);
-        }
+        const itemId = typeof params.itemId === "string" ? params.itemId : undefined;
+        appendMessage(delta, itemId);
         return;
       }
 
@@ -499,9 +510,8 @@ export class CodexAppServerAdapter implements ProviderAdapter {
 
         if (itemType === "agentMessage" && method === "item/completed") {
           const text = typeof item.text === "string" ? item.text : "";
-          if (text && !assistantText) {
-            assistantText = text;
-            request.callbacks.onAssistantDelta(text);
+          if (typeof item.id === "string" ? !seenMessages.has(item.id) : !assistantText) {
+            appendMessage(text, typeof item.id === "string" ? item.id : undefined);
           }
           return;
         }

@@ -177,6 +177,7 @@ export interface DiffFileEntry {
   status: "added" | "modified" | "deleted" | "renamed" | "untracked";
   additions: number;
   deletions: number;
+  patchRange?: [start: number, end: number];
 }
 
 export interface WorktreeDiffSnapshot {
@@ -297,6 +298,7 @@ export interface HostSnapshot {
   projects: ProjectRecord[];
   providers: ProviderStatus[];
   threads: ThreadRecord[];
+  managedAttentionThreadIds?: string[];
   latestSeq: number;
 }
 

@@ -30,7 +30,9 @@ For Jira Cloud, set `NEOKOD_JIRA_URL`, `NEOKOD_JIRA_EMAIL` and `NEOKOD_JIRA_API_
 
 ## Source control
 
-Select a project and expand **Pull requests** in the sidebar to open its repository or browse up to 30 open pull requests from its Git origin. Public GitHub repositories can be listed without a token. For private GitHub repositories set `NEOKOD_GITHUB_TOKEN`. For Azure DevOps Services set `NEOKOD_AZURE_DEVOPS_PAT`. Open a pull request in its provider to review, comment or merge.
+Open **Pull requests** in the sidebar and choose a repository to browse up to 30 open pull requests from its Git origin. Drafts published by Neokod link back to their thread evidence. If the PR head has moved since publication, the list flags it. Public GitHub repositories can be listed without a token. For private GitHub repositories set `NEOKOD_GITHUB_TOKEN`. For Azure DevOps Services set `NEOKOD_AZURE_DEVOPS_PAT`. Open a pull request in its provider to comment or merge.
+
+In a thread, **Changes** opens the file review with a searchable navigator, collapsible patches and browser-local Viewed marks for the current diff. **Checks & review** shows the recorded checks and candidate evidence. Use the composer’s provider and model control to pick a live model or the offline fixture. Follow-ups can change models within the existing provider session. Provider readiness is in **Settings**.
 
 With live Jira configured, opt a project into draft publication after its checks and review pass.
 

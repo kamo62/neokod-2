@@ -92,6 +92,16 @@ export class SqlitePublicationStore implements PublicationStore {
     return row ? this.decode(row) : null;
   }
 
+  findPublishedThread(url: string): { threadId: string; headCommit: string } | null {
+    return this.db.query<{ threadId: string; headCommit: string }, [string]>(`
+      SELECT json_extract(intent, '$.runId') AS threadId,
+             json_extract(pull_request, '$.headCommit') AS headCommit
+      FROM draft_publications WHERE phase = 'published'
+        AND json_extract(pull_request, '$.url') = ? COLLATE NOCASE
+      LIMIT 1
+    `).get(url);
+  }
+
   beginCreate(attemptId: string): boolean {
     return this.db.query(`
       UPDATE draft_publications SET phase = 'creating'

@@ -1,15 +1,15 @@
 .neokod-auto {
-  --auto-border: var(--border-color, var(--border, #d0d5dd));
-  --auto-muted: var(--text-muted, GrayText);
-  --auto-surface: var(--surface, Canvas);
-  --auto-accent: var(--accent, LinkText);
+  --auto-border: var(--border);
+  --auto-muted: var(--text-muted);
+  --auto-surface: var(--surface);
+  --auto-accent: var(--accent);
   box-sizing: border-box;
   container-type: inline-size;
   display: grid;
   gap: 1.25rem;
   padding: clamp(1rem, 2vw, 2rem);
   width: 100%;
-  max-width: 75rem;
+  max-width: 64rem;
   margin-inline: auto;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -18,24 +18,24 @@
 .neokod-auto [hidden] { display: none !important; }
 .neokod-auto * { box-sizing: border-box; }
 .neokod-auto :is(h1, h2, h3, p) { margin: 0; }
-.neokod-auto h1 { font-size: 1.5rem; }
 .neokod-auto h2 { font-size: 1.125rem; }
 .neokod-auto h3 { font-size: 0.95rem; }
 .neokod-auto a { color: var(--auto-accent); }
 .neokod-auto .auto-muted { color: var(--auto-muted); }
-.neokod-auto [role="alert"]:not(:empty) { color: var(--red, #b42318); }
+.neokod-auto [role="alert"]:not(:empty) { color: var(--red); }
 .neokod-auto :is([role="alert"], [role="status"]):empty { display: none; }
 
 .neokod-auto .auto-section {
   border-top: 1px solid var(--auto-border);
-  display: grid;
-  gap: 1rem;
-  padding: 1rem;
+  padding-block: 12px;
   min-width: 0;
 }
 
 .neokod-auto summary { cursor: pointer; }
-.neokod-auto .auto-setup { display: block; }
+.neokod-auto details[open] > summary { margin-bottom: 12px; }
+.neokod-auto details[data-batch] .auto-preview, .neokod-auto .auto-setup { margin-top: 12px; }
+.neokod-auto .auto-group h3 { color: var(--text-muted); }
+.neokod-auto .auto-group[data-attention] h3 { color: var(--amber); }
 .neokod-auto .auto-setup > summary { font-size: 1.125rem; font-weight: 600; }
 .neokod-auto .auto-setup > form { margin-top: 1rem; }
 .neokod-auto .auto-preview:empty { display: none; }
@@ -66,7 +66,7 @@
 .neokod-auto textarea { resize: vertical; }
 .neokod-auto button:enabled { cursor: pointer; }
 .neokod-auto button:disabled { opacity: 0.54; }
-.neokod-auto button[data-primary] { color: var(--bg, Canvas); background: var(--text, CanvasText); }
+.neokod-auto button[data-primary] { color: var(--bg); background: var(--text); }
 .neokod-auto :is(button, a, input, textarea, select):focus-visible {
   outline: 2px solid var(--auto-accent);
   outline-offset: 2px;
@@ -90,5 +90,6 @@
 
 @container (max-width: 36rem) {
   .neokod-auto .auto-fields { grid-template-columns: minmax(0, 1fr); }
-  .neokod-auto .auto-section { padding: 0.75rem; }
+  .neokod-auto .auto-section-head { align-items: flex-start; }
+  .neokod-auto .auto-section-head .auto-actions { justify-content: flex-end; }
 }

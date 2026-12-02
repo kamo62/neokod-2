@@ -1,3 +1,5 @@
+import { mountFileReview, renderReviewPatch } from "./review-files.ts";
+import { esc, renderMarkdown } from "./text.ts";
 import { mountAutoMode } from "../auto/ui/index.ts";
 import type {
   HostSnapshot,
@@ -10,7 +12,10 @@ import type {
   WsServerMessage,
 } from "../shared/types.ts";
 
-type WorkspaceTab = "plan" | "changes" | "checks" | "capabilities";
+type WorkspaceTab = "plan" | "changes" | "checks";
+
+const attentionStages = new Set(["held", "unknown", "publication_unknown"]);
+const runningStatuses = new Set(["queued", "launching", "running", "stopping"]);
 
 interface AppState {
   snapshot: HostSnapshot | null;
@@ -19,6 +24,7 @@ interface AppState {
   threadDetail: ThreadDetail | null;
   dockOpen: boolean;
   threadSearch: string;
+  attentionOnly: boolean;
   activeDockTab: WorkspaceTab;
   mobilePane: "thread" | WorkspaceTab;
   lastSeq: number;
@@ -36,6 +42,7 @@ const state: AppState = {
   threadDetail: null,
   dockOpen: false,
   threadSearch: "",
+  attentionOnly: false,
   activeDockTab: "changes",
   mobilePane: "thread",
   lastSeq: 0,
@@ -52,14 +59,17 @@ let reconnectDelayMs = 600;
 let diffRefreshTimer: number | null = null;
 let unmountAutoMode: (() => void) | undefined;
 
-function esc(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
+const managedAttention = new Set<string>();
+const drafts = new Map<string | null, string>();
+const modelChoices = new Map<string, string>();
+let newProviderChoice: ProviderId | undefined;
+let newModelChoice: string | undefined;
+const renderFullReview = mountFileReview(document.getElementById("file-review-view")!);
+const scrollPositions = new Map<string, number>();
+let renderedThreadId: string | null = null;
+let selectedFile: string | undefined;
+let detailRequest = 0;
+let mobileScrollTop: number | null = null;
 
 function newCommandId(prefix: string): string {
   const rand =
@@ -102,7 +112,8 @@ function providerBadge(kind: string, label?: string): string {
 function parseHashThreadId(): string | null {
   const hash = window.location.hash || "";
   const match = hash.match(/^#thread\/([^/?#]+)/);
-  return match ? decodeURIComponent(match[1]!) : null;
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]!); } catch { return null; }
 }
 
 function setHashThreadId(threadId: string | null): void {
@@ -159,115 +170,104 @@ function renderHostStatus(): void {
   pill.title = `Event cursor #${state.lastSeq}`;
 }
 
-let scmProject: string | null = null;
-let scmRequest = 0;
+interface PullRequestSummary {
+  number: number;
+  title: string;
+  url: string;
+  draft: boolean;
+  sourceBranch: string;
+  targetBranch: string;
+  threadId?: string;
+  reviewedHeadMatches?: boolean | null;
+}
 
-function renderProjectScm(): void {
-  const details = document.getElementById("project-scm") as HTMLDetailsElement;
+let scmProject: string | null = null;
+
+async function renderProjectScm(force = false): Promise<void> {
   const content = document.getElementById("project-scm-content")!;
+  const select = document.getElementById("scm-project-select") as HTMLSelectElement;
+  const projects = state.snapshot?.projects ?? [];
   const project = state.selectedProjectId;
-  if (!details.open || !project || project === scmProject) return;
+  if (window.location.hash !== "#pull-requests" || !project) return;
+  const options = projects.map(({ id, name }) => `<option value="${esc(id)}">${esc(name)}</option>`).join("");
+  if (options !== select.innerHTML) select.innerHTML = options;
+  select.value = project;
+  if (project === scmProject && !force) return;
   scmProject = project;
   const request = ++scmRequest;
   content.textContent = "Loading pull requests…";
-  const addRefresh = (parent = content) => {
-    const refresh = document.createElement("button");
-    refresh.className = "link-btn";
-    refresh.textContent = "Refresh pull requests";
-    refresh.onclick = () => { scmProject = null; renderProjectScm(); };
-    parent.append(refresh);
-  };
-  void apiGet<{
-    repositoryUrl?: string;
-    reason?: string;
-    pullRequests: { number: number; title: string; url: string; draft: boolean; sourceBranch: string; targetBranch: string }[];
-  }>(`/api/projects/${encodeURIComponent(project)}/scm`).then((result) => {
+  try {
+    const result = await apiGet<{
+      repositoryUrl?: string;
+      reason?: string;
+      pullRequests: PullRequestSummary[];
+    }>(`/api/projects/${encodeURIComponent(project)}/scm`);
     if (request !== scmRequest) return;
-    content.replaceChildren();
-    const addLink = (url: string, label: string, parent: HTMLElement) => {
-      const link = document.createElement("a");
-      link.href = url;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      link.textContent = label;
-      parent.append(link);
-    };
-    const toolbar = document.createElement("div");
-    toolbar.className = "scm-toolbar";
-    content.append(toolbar);
-    if (result.repositoryUrl) addLink(result.repositoryUrl, "Open repository", toolbar);
-    addRefresh(toolbar);
-    if (result.reason || !result.pullRequests.length) {
-      const status = document.createElement("p");
-      status.textContent = result.reason ?? "No open pull requests.";
-      content.append(status);
-    } else {
-      const list = document.createElement("ul");
-      for (const pr of result.pullRequests) {
-        const item = document.createElement("li");
-        addLink(pr.url, `#${pr.number} ${pr.title}${pr.draft ? " (draft)" : ""}`, item);
-        const branches = document.createElement("div");
-        branches.textContent = `${pr.sourceBranch} → ${pr.targetBranch}`;
-        item.append(branches);
-        list.append(item);
-      }
-      content.append(list);
-    }
-  }).catch((error: Error) => {
-    if (request !== scmRequest) return;
-    const status = document.createElement("p");
-    status.textContent = error.message;
-    content.replaceChildren(status);
-    addRefresh();
-  });
+    content.innerHTML = `
+      ${result.repositoryUrl ? `<a class="scm-repository" href="${esc(result.repositoryUrl)}" target="_blank" rel="noopener noreferrer">Open repository ↗</a>` : ""}
+      ${result.pullRequests.length ? `<ul class="scm-list">${result.pullRequests.map((pr) => `
+        <li>
+          <div>
+            <a href="${esc(pr.url)}" target="_blank" rel="noopener noreferrer">#${pr.number} ${esc(pr.title)}</a>
+            <div class="small muted">${esc(pr.sourceBranch)} → ${esc(pr.targetBranch)}${pr.draft ? " · Draft" : ""}</div>
+            ${pr.reviewedHeadMatches === false ? '<span class="small pr-warning">The PR head has moved since Neokod published it.</span>' : ""}
+          </div>
+          ${pr.threadId ? `<a href="#thread/${encodeURIComponent(pr.threadId)}?view=checks" class="btn btn-sm">Review evidence</a>` : ""}
+        </li>`).join("")}</ul>` : `<p class="muted">${esc(result.reason ?? "No open pull requests.")}</p>`}
+    `;
+  } catch (error) {
+    if (request === scmRequest) content.textContent = error instanceof Error ? error.message : String(error);
+  }
 }
+let scmRequest = 0;
 
 function renderSidebar(): void {
-  renderProjectScm();
   const snap = state.snapshot;
   if (!snap) return;
 
-  const projectList = document.getElementById("project-list")!;
-  projectList.innerHTML = snap.projects
-    .map((proj) => {
-      const active = proj.id === state.selectedProjectId ? "active" : "";
-      return `
-        <li>
-          <button class="project-item ${active}" data-project-id="${esc(proj.id)}" type="button">
-            <span class="item-title">${esc(proj.name)}</span>
-            <span class="item-meta">${esc(proj.defaultBranch)}${proj.isFixture ? " · Fixture" : ""}</span>
-          </button>
-        </li>
-      `;
-    })
-    .join("");
-
-  const threads = state.selectedProjectId
-    ? snap.threads.filter((t) => t.projectId === state.selectedProjectId)
-    : snap.threads;
+  const needsAttention = (thread: ThreadRecord) => thread.status === "failed" ||
+    thread.status === "outcome_unknown" || managedAttention.has(thread.id);
   const query = state.threadSearch.trim().toLowerCase();
-  const displayThreads = threads.filter((thread) => thread.title.toLowerCase().includes(query));
-
-  document.getElementById("thread-count")!.textContent = String(displayThreads.length);
-  const threadList = document.getElementById("thread-list")!;
-  if (displayThreads.length === 0) {
-    threadList.innerHTML = `<li class="muted small" style="padding: 6px 4px;">${query ? "No matching threads." : "No threads in this project."}</li>`;
-  } else {
-    threadList.innerHTML = displayThreads
-      .map((thr) => {
-        const active = thr.id === state.selectedThreadId ? "active" : "";
-        const provider = thr.providerKind === "live" ? "Codex" : "Scripted ACP";
-        return `
-          <li>
-            <a class="thread-item ${active}" href="#thread/${encodeURIComponent(thr.id)}" data-thread-id="${esc(thr.id)}">
-              <span class="item-title" title="${esc(thr.title)}">${esc(thr.title)}</span>
-              <span class="item-meta"><span>${provider}</span><span class="row-status" data-status="${esc(thr.status)}">${esc(statusLabel(thr.status))}</span></span>
-            </a>
-          </li>
-        `;
-      })
-      .join("");
+  const attentionCount = snap.threads.filter(needsAttention).length;
+  document.getElementById("attention-count")!.textContent = String(attentionCount);
+  const attention = document.getElementById("thread-attention")!;
+  attention.classList.toggle("hidden", !attentionCount && !state.attentionOnly);
+  attention.setAttribute("aria-pressed", String(state.attentionOnly));
+  const groups = new Map<string, ThreadRecord[]>();
+  const projectNames = new Map(snap.projects.map(({ id, name }) => [id, name]));
+  for (const thread of snap.threads) {
+    if (state.attentionOnly && !needsAttention(thread)) continue;
+    const searchable = [thread.title, thread.worktreeBranch, thread.issueRef?.issueKey, projectNames.get(thread.projectId)];
+    if (!searchable.some((value) => value?.toLowerCase().includes(query))) continue;
+    const group = groups.get(thread.projectId) ?? [];
+    group.push(thread);
+    groups.set(thread.projectId, group);
   }
+  const projectList = document.getElementById("project-list")!;
+  projectList.innerHTML = snap.projects.map((project) => {
+    const threads = groups.get(project.id) ?? [];
+    if ((query || state.attentionOnly) && !threads.length) return "";
+    return `
+      <li class="repo-group">
+        <button class="project-item" data-project-id="${esc(project.id)}" type="button" aria-current="${project.id === state.selectedProjectId}" title="Select ${esc(project.name)} for the next thread">
+          <span class="repo-icon" aria-hidden="true"></span><span class="item-title">${esc(project.name)}</span>
+          ${project.isFixture ? '<span class="small muted">Fixture</span>' : ""}
+        </button>
+        <ul class="item-list">${threads.map((thread) => {
+          const selected = thread.id === state.selectedThreadId;
+          const status = needsAttention(thread) ? "Needs attention" : statusLabel(thread.status);
+          const style = managedAttention.has(thread.id) ? "outcome_unknown" : thread.status;
+          return `
+            <li><a class="thread-item${selected ? " active" : ""}" href="#thread/${encodeURIComponent(thread.id)}" ${selected ? 'aria-current="page"' : ""}>
+              <span class="thread-row-content">
+                <span class="item-title" title="${esc(thread.title)}">${esc(thread.title)}</span>
+                <span class="thread-row-meta" title="${esc(thread.worktreeBranch)}">${esc(thread.issueRef?.issueKey ?? snap.providers.find(({ id }) => id === thread.providerId)?.label ?? thread.providerId)}</span>
+              </span>
+              <span class="row-status" data-status="${esc(style)}" aria-label="${status}" title="${status}">${needsAttention(thread) || runningStatuses.has(thread.status) ? status : relativeAge(thread.updatedAt)}</span>
+            </a></li>`;
+        }).join("")}</ul>
+      </li>`;
+  }).join("") || '<li class="small muted sidebar-empty">No matching threads.</li>';
 
   // Preset select inside add-project form
   const presetSelect = document.getElementById("add-project-preset") as HTMLSelectElement;
@@ -297,7 +297,7 @@ function populateNewThreadForm(): void {
   projectSelect.innerHTML = snap.projects
     .map(
       (p) =>
-        `<option value="${esc(p.id)}">${esc(p.name)} (${esc(p.defaultBranch)})${p.isFixture ? " [Fixture]" : ""}</option>`,
+        `<option value="${esc(p.id)}" title="${esc(p.defaultBranch)}">${esc(p.name)}</option>`,
     )
     .join("");
   if (prevProject && snap.projects.some((p) => p.id === prevProject)) {
@@ -305,13 +305,12 @@ function populateNewThreadForm(): void {
   }
 
   const providerSelect = document.getElementById("new-provider-select") as HTMLSelectElement;
-  const prevProvider = providerSelect.value as ProviderId | "";
-  providerSelect.innerHTML = snap.providers
-    .map((p) => {
-      const label = p.kind === "live" ? p.label : "Scripted ACP";
-      return `<option value="${esc(p.id)}">${esc(label)}${p.available ? "" : " (unavailable)"}</option>`;
-    })
-    .join("");
+  const prevProvider = newProviderChoice;
+  providerSelect.innerHTML = (["live", "scripted_fixture"] as const).map((kind) => {
+    const options = snap.providers.filter((provider) => provider.kind === kind).map((provider) =>
+      `<option value="${esc(provider.id)}">${esc(providerName(provider))}${provider.available ? "" : " (unavailable)"}</option>`).join("");
+    return options ? `<optgroup label="${kind === "live" ? "Live providers" : "Offline fixtures"}">${options}</optgroup>` : "";
+  }).join("");
 
   if (prevProvider && snap.providers.some((p) => p.id === prevProvider)) {
     providerSelect.value = prevProvider;
@@ -323,40 +322,62 @@ function populateNewThreadForm(): void {
   updateModelsForSelectedProvider();
 }
 
-function updateModelsForSelectedProvider(): void {
-  const snap = state.snapshot;
-  if (!snap) return;
+function providerName(provider: ProviderStatus): string {
+  if (provider.kind !== "live") return "Scripted ACP (fixture)";
+  return provider.id === "codex" ? "Codex" : provider.label;
+}
+
+function relativeAge(date: string): string {
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(date)) / 60_000));
+  if (minutes < 1) return "now";
+  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1440) return `${Math.floor(minutes / 60)}h`;
+  return `${Math.floor(minutes / 1440)}d`;
+}
+
+function updateModelsForSelectedProvider(thread?: ThreadRecord): void {
   const providerSelect = document.getElementById("new-provider-select") as HTMLSelectElement;
   const modelSelect = document.getElementById("new-model-select") as HTMLSelectElement;
-  const summaryBox = document.getElementById("new-provider-summary")!;
-  const submitBtn = document.getElementById("start-thread-submit") as HTMLButtonElement;
-
-  const provider = snap.providers.find((p) => p.id === providerSelect.value);
-  if (!provider) return;
-
-  const prevModel = modelSelect.value;
-  if (provider.models.length === 0) {
-    modelSelect.innerHTML = `<option value="">No models available</option>`;
-  } else {
-    modelSelect.innerHTML = provider.models
-      .map((m) => `<option value="${esc(m.id)}">${esc(provider.kind === "live" ? m.label : "Deterministic fixture")}</option>`)
-      .join("");
-    if (prevModel && provider.models.some((m) => m.id === prevModel)) {
-      modelSelect.value = prevModel;
-    } else if (provider.defaultModel) {
-      modelSelect.value = provider.defaultModel;
-    }
+  const provider = state.snapshot?.providers.find((p) => p.id === (thread?.providerId ?? providerSelect.value));
+  const oldModel = thread ? modelChoices.get(thread.id) ?? state.threadDetail?.turns.at(-1)?.model ?? thread.model : newModelChoice;
+  const models = provider?.models ?? [];
+  const selected = models.find((model) => model.id === oldModel) ?? models.find((model) => model.id === provider?.defaultModel) ?? models[0];
+  const options = models.map((model) => `<option value="${esc(model.id)}">${esc(model.label)}</option>`).join("");
+  if (modelSelect.dataset.options !== options) {
+    modelSelect.innerHTML = options;
+    modelSelect.dataset.options = options;
   }
+  if (selected) modelSelect.value = selected.id;
+  modelSelect.disabled = !provider?.available || !selected || state.submitting;
+  renderModelSummary(provider);
+  if (!thread) {
+    const output = document.getElementById("composer-status")!;
+    const submit = document.getElementById("send-prompt-btn") as HTMLButtonElement;
+    output.textContent = provider?.available ? "" : provider?.error ?? "No provider is ready.";
+    submit.disabled = !provider?.available || !selected || state.submitting;
+  }
+}
 
-  summaryBox.textContent = provider.available
-    ? provider.kind === "live" ? (provider.accountSummary ?? "") : "Fixture provider · runs locally without a model call"
-    : provider.error ?? "Provider unavailable";
-  summaryBox.classList.toggle("hidden", !summaryBox.textContent);
-  summaryBox.classList.toggle("provider-unavailable", !provider.available);
-  submitBtn.disabled = !provider.available || state.submitting;
+function renderModelSummary(provider: ProviderStatus | undefined): void {
+  const select = document.getElementById("new-model-select") as HTMLSelectElement;
+  const model = provider?.models.find(({ id }) => id === select.value);
+  const label = document.getElementById("runtime-label")!;
+  label.textContent = provider?.kind === "live" ? [providerName(provider), model?.label].filter(Boolean).join(" · ") : provider ? "Scripted ACP · Fixture" : "Choose provider";
+  label.dataset.kind = provider?.kind ?? "";
+  const description = document.getElementById("runtime-description")!;
+  description.textContent = model?.description ?? "";
+  description.hidden = !description.textContent;
+  const access = document.getElementById("runtime-access")!;
+  access.textContent = provider?.id === "codex" ? [provider.accountSummary, "Worktree write access", "Approval prompts unavailable", "Default reasoning"].filter(Boolean).join(" · ") :
+    provider?.kind === "scripted_fixture" ? "Local fixture · no model call" : "";
+  access.hidden = !access.textContent;
 }
 
 function renderTurnCard(turn: TurnRecord): string {
+  const busy = runningStatuses.has(turn.status);
+  const elapsed = turn.startedAt && turn.completedAt
+    ? Math.max(1, Math.round((Date.parse(turn.completedAt) - Date.parse(turn.startedAt)) / 1000))
+    : null;
   const planHtml =
     turn.planSteps.length > 0
       ? `
@@ -381,19 +402,23 @@ function renderTurnCard(turn: TurnRecord): string {
           ${turn.toolCalls
             .map(
               (tc) =>
-                `<li class="tool-row"><span>${esc(tc.title)}</span><span class="row-status" data-status="${esc(tc.status)}">${esc(tc.status)}</span></li>`,
+                `<li class="tool-entry">
+                  <div class="tool-row"><span>${esc(tc.title)}</span><span class="row-status" data-status="${esc(tc.status)}">${esc(tc.status)}</span></div>
+                  ${tc.detail ? `<pre class="log-pre">${esc(tc.detail)}</pre>` : ""}
+                </li>`,
             )
             .join("")}
         </ul>
       </div>`
       : "";
 
+  const notableTools = turn.toolCalls.filter((tool) => ["failed", "error", "pending_approval", "requires_approval"].includes(tool.status));
   const reasonHtml = turn.statusReason
     ? `<div class="small muted">${esc(turn.statusReason)}</div>`
     : "";
 
   const assistantHtml = turn.assistantText
-    ? `<div class="assistant-text">${esc(turn.assistantText)}</div>`
+    ? `<div class="assistant-text">${renderMarkdown(turn.assistantText)}</div>`
     : turn.status === "queued" || turn.status === "launching" || turn.status === "running"
       ? `<div class="muted small">Waiting for provider output...</div>`
       : `<div class="muted small">No assistant text recorded.</div>`;
@@ -403,58 +428,124 @@ function renderTurnCard(turn: TurnRecord): string {
       <div class="turn-prompt">${esc(turn.prompt)}</div>
       <div class="turn-body">
         <div class="turn-header">
-          <span>Turn ${turn.turnNumber}${turn.resumedSession ? " · Same provider session" : ""}</span>
-          <span class="row-status" data-status="${esc(turn.status)}">${esc(statusLabel(turn.status))}</span>
+          <span class="reply-label">Assistant</span>
+          ${turn.status === "completed" ? "" : `<span class="row-status" data-status="${esc(turn.status)}">${esc(statusLabel(turn.status))}</span>`}
         </div>
         ${planHtml}
-        ${toolsHtml ? `<details class="work-log"><summary>Tool activity (${turn.toolCalls.length})</summary>${toolsHtml}</details>` : ""}
+        ${toolsHtml ? `<details class="work-log"><summary>${elapsed ? `Worked for ${elapsed}s` : busy ? "Working" : "Activity"} <span class="activity-count">· ${turn.toolCalls.length} tool ${turn.toolCalls.length === 1 ? "action" : "actions"}</span></summary>${toolsHtml}</details>` : ""}
+        ${notableTools.map((tool) => `<div class="tool-notice">${esc(tool.title)}${tool.detail ? ` · ${esc(tool.detail)}` : ""}</div>`).join("")}
         ${assistantHtml}
         ${reasonHtml}
+        ${turn.resumedSession && !busy ? '<span class="small muted resumed-session">Continued in the same provider session</span>' : ""}
       </div>
     </article>
   `;
 }
 
 function renderMainPane(): void {
-  const newView = document.getElementById("new-thread-view")!;
   const threadView = document.getElementById("thread-view")!;
   const autoView = document.getElementById("auto-mode-view")!;
-  const autoOpen = window.location.hash === "#auto";
+  const settings = document.getElementById("settings-view")!;
+  const scm = document.getElementById("project-scm")!;
+  const hash = window.location.hash;
+  const autoOpen = hash === "#auto";
+  const settingsOpen = hash === "#settings";
+  const scmOpen = hash === "#pull-requests";
+  const fullReviewOpen = Boolean(state.threadDetail) && hash.endsWith("?view=files");
+  const pageOpen = autoOpen || settingsOpen || scmOpen;
+  const fileReview = document.getElementById("file-review-page")!;
+  fileReview.classList.toggle("hidden", !fullReviewOpen);
+  const back = document.getElementById("back-to-thread") as HTMLAnchorElement;
+  back.classList.toggle("hidden", !fullReviewOpen);
   autoView.classList.toggle("hidden", !autoOpen);
-  document.getElementById("app")!.classList.toggle("auto-mode-open", autoOpen);
-  const autoLink = document.getElementById("auto-mode-link")!;
-  if (autoOpen) autoLink.setAttribute("aria-current", "page");
-  else autoLink.removeAttribute("aria-current");
+  settings.classList.toggle("hidden", !settingsOpen);
+  scm.classList.toggle("hidden", !scmOpen);
+  threadView.classList.toggle("hidden", pageOpen || fullReviewOpen);
+  const title = document.getElementById("workspace-title")!;
+  for (const [id, active] of [["auto-mode-link", autoOpen], ["settings-link", settingsOpen], ["pull-requests-link", scmOpen]] as const) {
+    const link = document.getElementById(id)!;
+    if (active) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
   if (autoOpen) {
-    newView.classList.add("hidden");
-    threadView.classList.add("hidden");
-    unmountAutoMode ??= mountAutoMode(autoView, {
-      openThread: (id) => { window.location.hash = `thread/${encodeURIComponent(id)}`; },
-    });
+    unmountAutoMode ??= mountAutoMode(autoView);
+  } else {
+    unmountAutoMode?.();
+    unmountAutoMode = undefined;
+  }
+  if (pageOpen) {
+    title.innerHTML = `<h1>${autoOpen ? "Auto Mode" : settingsOpen ? "Settings" : "Pull requests"}</h1>`;
+    if (scmOpen) void renderProjectScm();
     return;
   }
-  unmountAutoMode?.();
-  unmountAutoMode = undefined;
 
-  if (!state.selectedThreadId || !state.threadDetail) {
-    newView.classList.remove("hidden");
-    threadView.classList.add("hidden");
+  const detail = state.threadDetail;
+  const input = document.getElementById("prompt-input") as HTMLTextAreaElement;
+  const sendBtn = document.getElementById("send-prompt-btn") as HTMLButtonElement;
+  const stopBtn = document.getElementById("stop-turn-btn") as HTMLButtonElement;
+  const resolveBtn = document.getElementById("resolve-unknown-btn") as HTMLButtonElement;
+  const reviewChanges = document.getElementById("review-changes-btn")!;
+  const projectSelect = document.getElementById("new-project-select") as HTMLSelectElement;
+  const providerSelect = document.getElementById("new-provider-select") as HTMLSelectElement;
+  const branch = document.getElementById("composer-branch")!;
+  const planButton = document.getElementById("open-plan-btn")!;
+  const checksButton = document.getElementById("open-checks-btn")!;
+  const status = document.getElementById("composer-status")!;
+  const alert = document.getElementById("thread-alert")!;
+  const turnsContainer = document.getElementById("turns-container")!;
+  const nextThreadId = detail?.thread.id ?? null;
+  const changedThread = renderedThreadId !== nextThreadId;
+  if (changedThread) {
+    drafts.set(renderedThreadId, input.value);
+    if (renderedThreadId && turnsContainer.clientHeight) scrollPositions.set(renderedThreadId, turnsContainer.scrollTop);
+    input.value = drafts.get(nextThreadId) ?? "";
+    renderedThreadId = nextThreadId;
+  }
+
+  projectSelect.classList.toggle("hidden", Boolean(detail));
+  projectSelect.disabled = Boolean(detail) || state.submitting;
+  providerSelect.disabled = Boolean(detail) || state.submitting;
+  branch.classList.toggle("hidden", !detail);
+  input.placeholder = detail ? "Send a follow-up…" : "What do you want to work on?";
+  input.setAttribute("aria-label", detail ? "Follow-up prompt" : "Prompt");
+  sendBtn.setAttribute("aria-label", detail ? "Send follow-up" : "Start thread");
+  sendBtn.title = detail ? "Send follow-up" : "Start thread";
+  if (!detail) {
+    title.innerHTML = "<h1>New thread</h1>";
+    const project = state.snapshot?.projects.find(({ id }) => id === state.selectedProjectId);
+    turnsContainer.innerHTML = `<div class="thread-empty"><div><h2>What are we working on?</h2>${project ? `<p>${esc(project.name)} <span>·</span> ${esc(project.defaultBranch)} <span>·</span> ${esc(project.checkCommandLabel)}</p>` : ""}</div></div>`;
+    alert.classList.add("hidden");
+    reviewChanges.classList.add("hidden");
+    planButton.classList.add("hidden");
+    checksButton.classList.add("hidden");
+    stopBtn.classList.add("hidden");
+    resolveBtn.classList.add("hidden");
+    sendBtn.classList.remove("hidden");
+    input.disabled = state.submitting;
     populateNewThreadForm();
     return;
   }
 
-  newView.classList.add("hidden");
-  threadView.classList.remove("hidden");
-
-  const { thread, project, turns } = state.threadDetail;
-  const managed = state.threadDetail.managedStage?.payload;
+  const { thread, project, turns } = detail;
+  if (fullReviewOpen) {
+    title.innerHTML = `<h1>Review changes</h1><span class="small muted review-thread-title">${esc(thread.title)}</span>`;
+    back.href = `#thread/${encodeURIComponent(thread.id)}`;
+    const summary = document.getElementById("file-review-summary")!;
+    const { files, dirty, headCommit } = detail.diff;
+    summary.textContent = `${files.length} ${files.length === 1 ? "file" : "files"} · ${dirty ? "Uncommitted edits" : "Candidate"} · ${headCommit.slice(0, 12)}`;
+    summary.title = headCommit;
+    (document.getElementById("file-review-checks") as HTMLAnchorElement).href = `${back.getAttribute("href")}?view=checks`;
+    renderFullReview(detail.diff, thread.id);
+    return;
+  }
+  const managed = detail.managedStage?.payload;
   const labels: Record<string, string> = {
     queued: "Queued", implementing: "Implementing", checking: "Checking", reviewing: "Reviewing",
     publishing: "Publishing draft PR", publication_unknown: "Publication outcome unknown",
     completed: "Ready for review", held: "Needs attention", unknown: "Outcome unknown",
   };
   const stage = typeof managed?.stage === "string" ? labels[managed.stage] : undefined;
-  const header = document.getElementById("thread-header")!;
+  const header = title;
   const contextOpen = header.querySelector("details")?.open ?? false;
   header.innerHTML = `
     <div class="thread-title-row">
@@ -467,11 +558,10 @@ function renderMainPane(): void {
         <summary>${esc(thread.worktreeBranch)}</summary>
         <div>Base <code>${esc(thread.baseCommit)}</code><br />Session <code>${esc(thread.providerSessionId ?? "Pending")}</code></div>
       </details>
-      ${typeof managed?.draftPrUrl === "string" && /^https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/pull|dev\.azure\.com\/[^/]+\/[^/]+\/_git\/[^/]+\/pullrequest)\/\d+$/.test(managed.draftPrUrl) ? `<a href="${esc(managed.draftPrUrl)}" class="code-chip" target="_blank" rel="noopener noreferrer">Draft PR</a>` : ""}
+
     </div>
   `;
 
-  const alert = document.getElementById("thread-alert")!;
   if (typeof managed?.reason === "string") {
     alert.textContent = managed.reason;
     alert.classList.remove("hidden");
@@ -487,32 +577,33 @@ function renderMainPane(): void {
     alert.classList.add("hidden");
   }
 
-  const turnsContainer = document.getElementById("turns-container")!;
   const openLogs = new Set([...turnsContainer.querySelectorAll(".work-log[open]")]
     .map((log) => log.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId));
-  const nearBottom = turnsContainer.scrollHeight - turnsContainer.scrollTop - turnsContainer.clientHeight < 48;
+  const beforeScroll = turnsContainer.scrollTop;
+  const wasVisible = turnsContainer.clientHeight > 0;
+  const nearBottom = turnsContainer.scrollHeight - beforeScroll - turnsContainer.clientHeight < 48;
   turnsContainer.innerHTML = turns.map(renderTurnCard).join("");
   for (const log of turnsContainer.querySelectorAll<HTMLDetailsElement>(".work-log")) {
     if (openLogs.has(log.closest<HTMLElement>("[data-turn-id]")?.dataset.turnId)) log.open = true;
   }
-  if (nearBottom) turnsContainer.scrollTop = turnsContainer.scrollHeight;
+  if (changedThread && wasVisible) {
+    turnsContainer.scrollTop = scrollPositions.get(thread.id) ?? turnsContainer.scrollHeight;
+  } else if (wasVisible) {
+    turnsContainer.scrollTop = nearBottom ? turnsContainer.scrollHeight : beforeScroll;
+  }
 
-  const isActive =
-    thread.status === "queued" ||
-    thread.status === "launching" ||
-    thread.status === "running" ||
-    thread.status === "stopping";
-
-  const stopBtn = document.getElementById("stop-turn-btn") as HTMLButtonElement;
-  const reviewChanges = document.getElementById("review-changes-btn")!;
-  const fileCount = state.threadDetail.diff.files.length;
+  const isActive = runningStatuses.has(thread.status);
+  const fileCount = detail.diff.files.length;
+  const additions = detail.diff.files.reduce((total, file) => total + file.additions, 0);
+  const deletions = detail.diff.files.reduce((total, file) => total + file.deletions, 0);
   reviewChanges.classList.toggle("hidden", !fileCount);
-  reviewChanges.textContent = `Review ${fileCount} changed ${fileCount === 1 ? "file" : "files"}`;
-  const resolveBtn = document.getElementById("resolve-unknown-btn") as HTMLButtonElement;
-  const followupInput = document.getElementById("followup-input") as HTMLTextAreaElement;
-  const followupSubmit = document.getElementById("followup-submit-btn") as HTMLButtonElement;
-  const sessionHint = document.getElementById("followup-session-hint")!;
-
+  reviewChanges.innerHTML = `Changes <span class="stat-add">+${additions}</span> <span class="stat-del">−${deletions}</span>`;
+  const plan = turns.filter((turn) => turn.planSteps.length).at(-1)?.planSteps ?? [];
+  planButton.classList.toggle("hidden", !plan.length);
+  planButton.innerHTML = `Plan <span class="muted">${plan.filter(({ status }) => status === "completed").length}/${plan.length}</span>`;
+  const latestCheck = detail.checks[0];
+  checksButton.classList.remove("hidden");
+  checksButton.textContent = !latestCheck ? "Checks · Not run" : latestCheck.stale ? "Checks · Stale" : latestCheck.passed ? "Checks · Passed" : "Checks · Failed";
   stopBtn.classList.toggle("hidden", !isActive);
   stopBtn.disabled = thread.status === "stopping" || state.submitting;
   const managedUnknown = managed?.stage === "unknown" || managed?.stage === "publication_unknown";
@@ -523,89 +614,78 @@ function renderMainPane(): void {
 
   const managedActive = Boolean(managed && managed.stage !== "completed" && managed.stage !== "held");
   const canFollowUp = !isActive && !managedActive && thread.status !== "outcome_unknown";
-  followupInput.disabled = !canFollowUp || state.submitting;
-  followupSubmit.disabled = !canFollowUp || state.submitting;
-
-  if (thread.status === "outcome_unknown") {
-    sessionHint.textContent = "Resolve Outcome unknown lock before sending follow-up prompts.";
-  } else if (thread.providerSessionId && thread.sessionContinuable) {
-    sessionHint.textContent = thread.providerKind === "live" ? "Codex · Same session" : "Scripted ACP · Same session";
-  } else {
-    sessionHint.textContent = "";
+  input.disabled = !canFollowUp || state.submitting;
+  sendBtn.disabled = input.disabled;
+  sendBtn.classList.toggle("hidden", isActive);
+  const provider = state.snapshot?.providers.find(({ id }) => id === thread.providerId);
+  if (providerSelect.value !== thread.providerId || providerSelect.options.length !== 1) {
+    providerSelect.replaceChildren(new Option(provider ? providerName(provider) : thread.providerId, thread.providerId));
   }
+  updateModelsForSelectedProvider(thread);
+  branch.textContent = project.name;
+  branch.title = thread.worktreeBranch;
+  status.textContent = managedActive && !isActive ? stage ?? "" : !isActive && !provider?.available ? provider?.error ?? "The thread’s provider is unavailable." : "";
+  if (!provider?.available) sendBtn.disabled = true;
 }
 
-function formatDiffHtml(unifiedDiff: string): string {
-  if (!unifiedDiff.trim()) {
-    return `<div class="muted small">No changes in this worktree relative to base commit yet.</div>`;
-  }
-  const lines = unifiedDiff.split("\n").map((line) => {
-    if (line.startsWith("+") && !line.startsWith("+++")) {
-      return `<span class="diff-line-add">${esc(line)}</span>`;
-    }
-    if (line.startsWith("-") && !line.startsWith("---")) {
-      return `<span class="diff-line-del">${esc(line)}</span>`;
-    }
-    if (line.startsWith("@@")) {
-      return `<span class="diff-line-hunk">${esc(line)}</span>`;
-    }
-    return `${esc(line)}\n`;
-  });
-  return `<pre class="diff-pre">${lines.join("")}</pre>`;
+function renderFilePatch(diff: ThreadDetail["diff"]): void {
+  const root = document.getElementById("file-patch")!;
+  const file = diff.files.find(({ path }) => path === selectedFile);
+  if (!file) return;
+  root.innerHTML = `<h3>${esc(file.path)}</h3><div class="review-file-patch">${renderReviewPatch(diff, file)}</div>`;
 }
 
 function renderDock(): void {
   const planEl = document.getElementById("dock-plan")!;
   const changesEl = document.getElementById("dock-changes")!;
   const checksEl = document.getElementById("dock-checks")!;
-  const capsEl = document.getElementById("dock-capabilities")!;
+  const issue = state.threadDetail?.thread.issueRef;
+  const issueHeading = issue ? `<p class="small muted">Jira <strong>${esc(issue.issueKey)}</strong></p>` : "";
   const plan = state.threadDetail?.turns.filter((turn) => turn.planSteps.length).at(-1)?.planSteps;
-  planEl.innerHTML = plan ? `
+  planEl.innerHTML = issueHeading + (plan ? `
     <h2 class="dock-title">Latest plan</h2>
     <ul class="plan-list">
       ${plan.map((step) => `<li><span class="row-status" data-status="${step.status === "in_progress" ? "running" : esc(step.status)}" aria-label="${esc(step.status)}"></span> ${esc(step.step)}</li>`).join("")}
-    </ul>` : '<p class="muted small">No plan reported for this thread.</p>';
+    </ul>` : '<p class="muted small">No plan reported for this thread.</p>');
 
   // Changes pane
   if (!state.threadDetail) {
     changesEl.innerHTML = `<div class="muted small">Open or start a thread to inspect its isolated Git worktree diff.</div>`;
   } else {
     const { diff, thread } = state.threadDetail;
-    const filesHtml =
-      diff.files.length === 0
-        ? `<div class="muted small">Working tree matches base commit ${esc(diff.baseCommit.slice(0, 8))}.</div>`
-        : `<ul class="diff-file-list">
-            ${diff.files
-              .map(
-                (f) => `
-              <li class="diff-file-row">
-                <span>${esc(f.path)} <span class="muted">(${esc(f.status)})</span></span>
-                <span class="diff-stats"><span class="stat-add">+${f.additions}</span> <span class="stat-del">-${f.deletions}</span></span>
-              </li>`,
-              )
-              .join("")}
-          </ul>`;
-
+    if (!diff.files.some(({ path }) => path === selectedFile)) selectedFile = diff.files[0]?.path;
+    const filesHtml = diff.files.map((file, index) => `
+      <li><button class="diff-file-row" type="button" data-file-index="${index}" aria-pressed="${file.path === selectedFile}">
+        <span class="diff-file-name" title="${esc(file.path)}">${esc(file.path)}</span>
+        <span class="diff-stats"><span class="stat-add">+${file.additions}</span> <span class="stat-del">−${file.deletions}</span></span>
+      </button></li>
+    `).join("");
     changesEl.innerHTML = `
       <div class="dock-toolbar">
-        <div>
-          <span class="code-chip">base ${esc(diff.baseCommit.slice(0, 8))}</span>
-          <span class="code-chip">head ${esc(diff.headCommit.slice(0, 8))}</span>
-          ${diff.dirty ? `<span class="pill pill-amber">Uncommitted edits</span>` : `<span class="pill pill-green">Clean tree</span>`}
+        <div class="commit-context">
+          <span>${diff.dirty ? "Worktree HEAD" : "Candidate"}</span>
+          <code title="${esc(diff.headCommit)}">${esc(diff.headCommit.slice(0, 12))}</code>
+          ${diff.dirty ? '<span class="pr-warning">Uncommitted edits</span>' : ""}
         </div>
-        <button id="refresh-diff-btn" class="btn btn-sm" type="button">Refresh</button>
+        <div class="dock-actions">
+          ${filesHtml ? `<a class="btn btn-sm" href="#thread/${encodeURIComponent(thread.id)}?view=files">Full review</a>` : ""}
+          <button id="refresh-diff-btn" class="btn btn-sm" type="button">Refresh</button>
+        </div>
       </div>
-      <details class="muted small worktree-detail"><summary>Worktree path</summary><code>${esc(thread.worktreePath)}</code></details>
-      ${filesHtml}
-      ${formatDiffHtml(diff.unifiedDiff)}
+      <details class="muted small worktree-detail"><summary>Worktree details</summary><code>${esc(thread.worktreePath)}</code><br>Base <code>${esc(diff.baseCommit)}</code><br>HEAD <code>${esc(diff.headCommit)}</code></details>
+      ${filesHtml ? `<ul class="diff-file-list" aria-label="Changed files">${filesHtml}</ul><div id="file-patch" class="file-patch"></div>` : '<p class="muted small">No changes against the base commit.</p>'}
     `;
+    if (selectedFile !== undefined) renderFilePatch(diff);
   }
 
   // Checks pane
   if (!state.threadDetail) {
     checksEl.innerHTML = `<div class="muted small">Open or start a thread to run configured repository checks and view check evidence.</div>`;
   } else {
-    const { project, checks, reviews } = state.threadDetail;
+    const { project, checks, reviews, managedStage } = state.threadDetail;
+    const latest = managedStage?.payload;
+    const prUrl = typeof latest?.draftPrUrl === "string" && /^https:\/\/(?:github\.com\/[\w.-]+\/[\w.-]+\/pull|dev\.azure\.com\/[^/]+\/[^/]+\/_git\/[^/]+\/pullrequest)\/\d+$/.test(latest.draftPrUrl)
+      ? latest.draftPrUrl : null;
     const previousLogs = new Map([...checksEl.querySelectorAll<HTMLDetailsElement>("details[data-check-id]")]
       .map((log) => [log.dataset.checkId, log.open]));
     const checksHtml =
@@ -626,7 +706,7 @@ function renderDock(): void {
                 <summary>${esc(chk.commandLabel)} output</summary>
                 ${chk.stdout.trim() ? `<pre class="log-pre">${esc(chk.stdout.trim())}</pre>` : ""}
                 ${chk.stderr.trim() ? `<pre class="log-pre">${esc(chk.stderr.trim())}</pre>` : ""}
-                <div class="small muted">Command <code>${esc(chk.commandId)}</code><br />Fingerprint <code>${esc(chk.worktreeFingerprint)}</code></div>
+                <div class="small muted">Commit <code>${esc(chk.headCommit)}</code><br>Command <code>${esc(chk.commandId)}</code><br>Fingerprint <code>${esc(chk.worktreeFingerprint)}</code></div>
               </details>
             </div>
           `,
@@ -634,6 +714,8 @@ function renderDock(): void {
             .join("");
 
     checksEl.innerHTML = `
+      ${issueHeading}
+      ${prUrl ? `<a class="review-pr" href="${esc(prUrl)}" target="_blank" rel="noopener noreferrer">Open published draft PR ↗</a>` : latest?.stage === "publishing" ? '<p class="small muted">Publishing draft PR…</p>' : latest?.stage === "publication_unknown" ? '<p class="small pr-warning">Publication outcome unknown</p>' : ""}
       <div class="dock-toolbar">
         <div>
           <strong>${esc(project.checkCommandLabel)}</strong>
@@ -661,14 +743,18 @@ function renderDock(): void {
     `;
   }
 
-  // Capabilities / Providers pane
+}
+
+function renderSettings(): void {
+  const capsEl = document.getElementById("settings-view")!;
+  if (capsEl.classList.contains("hidden")) return;
   const providers = state.snapshot?.providers ?? [];
   capsEl.innerHTML = `
     <div class="dock-toolbar">
-      <strong>Host Providers & Capabilities</strong>
+      <strong>Host providers</strong>
       <button id="refresh-providers-btn" class="btn btn-sm" type="button">Re-probe</button>
     </div>
-    ${providers
+    ${[...providers].sort((a, b) => Number(b.kind === "live") - Number(a.kind === "live"))
       .map(
         (p) => `
       <div class="provider-card">
@@ -701,24 +787,32 @@ function renderDock(): void {
     `,
       )
       .join("")}
+    <details class="planned-providers">
+      <summary>Other planned providers</summary>
+      <p class="small muted">Claude Code, OpenCode, Antigravity, Muse Code and Pi are awaiting integration.</p>
+    </details>
   `;
 }
 
 function syncDockVisibility(): void {
   const app = document.getElementById("app")!;
   const dockToggle = document.getElementById("toggle-dock-btn")!;
-  dockToggle.setAttribute("aria-expanded", String(state.dockOpen && !app.classList.contains("auto-mode-open")));
-  dockToggle.classList.toggle("hidden", app.classList.contains("auto-mode-open"));
-  app.classList.toggle("workspace-open", state.dockOpen);
+  const hasThread = Boolean(state.threadDetail) && parseHashThreadId() === state.selectedThreadId && !window.location.hash.endsWith("?view=files");
+  const changed = state.threadDetail?.diff.files.length ?? 0;
+  dockToggle.textContent = state.dockOpen ? "Hide workspace" : changed ? `Workspace · ${changed} changed` : "Workspace";
+  dockToggle.setAttribute("aria-expanded", String(state.dockOpen && hasThread));
+  dockToggle.classList.toggle("hidden", !hasThread);
+  document.getElementById("mobile-pane-tabs")!.classList.toggle("hidden", !hasThread);
+  app.classList.toggle("workspace-open", state.dockOpen && hasThread);
   const tabs = document.querySelectorAll<HTMLButtonElement>(".dock-tab");
   tabs.forEach((t) => {
     t.classList.toggle("active", t.dataset.dock === state.activeDockTab);
+    t.setAttribute("aria-pressed", String(t.dataset.dock === state.activeDockTab));
   });
   const sections: Array<[string, WorkspaceTab]> = [
     ["dock-plan", "plan"],
     ["dock-changes", "changes"],
     ["dock-checks", "checks"],
-    ["dock-capabilities", "capabilities"],
   ];
   for (const [id, key] of sections) {
     document.getElementById(id)!.classList.toggle("active", state.activeDockTab === key);
@@ -727,14 +821,21 @@ function syncDockVisibility(): void {
   const mobileTabs = document.querySelectorAll<HTMLButtonElement>(".mobile-tab");
   mobileTabs.forEach((t) => {
     t.classList.toggle("active", t.dataset.pane === state.mobilePane);
+    t.setAttribute("aria-pressed", String(t.dataset.pane === state.mobilePane));
   });
 
   const mainPane = document.getElementById("main-pane")!;
   const dockPane = document.getElementById("dock-pane")!;
-  if (state.mobilePane === "thread") {
+  const turns = document.getElementById("turns-container")!;
+  if (!hasThread || state.mobilePane === "thread") {
     mainPane.classList.add("active-mobile-pane");
     dockPane.classList.remove("active-mobile-pane");
+    if (hasThread && mobileScrollTop !== null) turns.scrollTop = mobileScrollTop;
+    mobileScrollTop = null;
   } else {
+    if (window.matchMedia("(max-width: 960px)").matches && mainPane.classList.contains("active-mobile-pane")) {
+      mobileScrollTop = turns.scrollTop;
+    }
     mainPane.classList.remove("active-mobile-pane");
     dockPane.classList.add("active-mobile-pane");
   }
@@ -744,14 +845,24 @@ function renderAll(): void {
   renderHostStatus();
   renderSidebar();
   renderMainPane();
-  renderDock();
+  if (state.threadDetail) renderDock();
+  renderSettings();
   syncDockVisibility();
+  resizeComposer(document.getElementById("prompt-input") as HTMLTextAreaElement);
+}
+
+function resizeComposer(input: HTMLTextAreaElement): void {
+  if (!input.clientWidth) return;
+  input.style.height = "auto";
+  input.style.height = `${Math.min(200, input.scrollHeight)}px`;
 }
 
 async function loadSnapshot(resetCursor = false): Promise<void> {
   const snap = await apiGet<HostSnapshot>("/api/snapshot");
   if (!resetCursor && snap.latestSeq < Math.max(state.lastSeq, state.snapshot?.latestSeq ?? 0)) return;
   state.snapshot = snap;
+  managedAttention.clear();
+  for (const threadId of snap.managedAttentionThreadIds ?? []) managedAttention.add(threadId);
   if (resetCursor) state.lastSeq = snap.latestSeq;
   if (!state.selectedProjectId && snap.projects.length > 0) {
     state.selectedProjectId = snap.projects[0]!.id;
@@ -759,14 +870,18 @@ async function loadSnapshot(resetCursor = false): Promise<void> {
 }
 
 async function loadThreadDetail(threadId: string): Promise<void> {
-  const detail = await apiGet<ThreadDetail>(
-    `/api/threads/${encodeURIComponent(threadId)}`,
-  );
-  if (!state.threadDetail && state.activeDockTab === "capabilities") state.activeDockTab = "changes";
+  if (parseHashThreadId() !== threadId) return;
+  const request = ++detailRequest;
+  const detail = await apiGet<ThreadDetail>(`/api/threads/${encodeURIComponent(threadId)}`);
+  if (request !== detailRequest || parseHashThreadId() !== threadId) return;
+  if (state.threadDetail?.thread.id === threadId && state.threadDetail.latestSeq > detail.latestSeq) {
+    scheduleDiffRefresh();
+    return;
+  }
+  if (state.selectedThreadId !== threadId) selectedFile = undefined;
   state.selectedThreadId = threadId;
   state.selectedProjectId = detail.thread.projectId;
   state.threadDetail = detail;
-  setHashThreadId(threadId);
 }
 
 function scheduleDiffRefresh(): void {
@@ -805,11 +920,19 @@ function applyJournalEvent(ev: JournalEvent): void {
     return;
   }
 
+  if (ev.type === "auto.event" && ev.threadId && newerThanSnapshot && ev.payload.kind === "stage") {
+    if (attentionStages.has(String(ev.payload.stage))) managedAttention.add(ev.threadId);
+    else managedAttention.delete(ev.threadId);
+  }
+
   // Update thread summary status if we have it
   if (ev.threadId && newerThanSnapshot) {
     const summary = state.snapshot.threads.find((t) => t.id === ev.threadId);
     if (summary) {
-      if (ev.type === "turn.queued") summary.status = "queued";
+      if (ev.type === "turn.queued") {
+        summary.status = "queued";
+        managedAttention.delete(summary.id);
+      }
       else if (ev.type === "turn.launching") summary.status = "launching";
       else if (ev.type === "turn.running") {
         summary.status = "running";
@@ -933,57 +1056,80 @@ function connectWebSocket(): void {
 function closeMobileSidebar(): void {
   document.getElementById("sidebar")!.classList.remove("open");
   document.getElementById("sidebar-backdrop")!.classList.add("hidden");
+  document.getElementById("mobile-menu-btn")!.setAttribute("aria-expanded", "false");
 }
 
 function bindEvents(): void {
-  for (const id of ["new-prompt-input", "followup-input"]) {
-    const input = document.getElementById(id) as HTMLTextAreaElement;
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
-        event.preventDefault();
-        input.form?.requestSubmit();
-      }
-    });
-  }
-  document.getElementById("review-changes-btn")!.addEventListener("click", () => {
+  const promptInput = document.getElementById("prompt-input") as HTMLTextAreaElement;
+  promptInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.isComposing) {
+      event.preventDefault();
+      promptInput.form?.requestSubmit();
+    }
+  });
+  const openDock = (pane: WorkspaceTab) => {
     state.dockOpen = true;
-    state.activeDockTab = "changes";
-    if (window.matchMedia("(max-width: 960px)").matches) state.mobilePane = "changes";
+    state.activeDockTab = pane;
+    state.mobilePane = pane;
     syncDockVisibility();
+  };
+  document.getElementById("review-changes-btn")!.addEventListener("click", () => {
+    if (state.selectedThreadId) window.location.hash = `thread/${encodeURIComponent(state.selectedThreadId)}?view=files`;
+  });
+  document.getElementById("open-plan-btn")!.addEventListener("click", () => openDock("plan"));
+  document.getElementById("open-checks-btn")!.addEventListener("click", () => openDock("checks"));
+  promptInput.addEventListener("input", () => resizeComposer(promptInput));
+  const runtimePicker = document.getElementById("runtime-picker") as HTMLDetailsElement;
+  document.addEventListener("pointerdown", (event) => {
+    if (!runtimePicker.contains(event.target as Node)) runtimePicker.open = false;
+  });
+  runtimePicker.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !runtimePicker.open) return;
+    runtimePicker.open = false;
+    document.getElementById("runtime-summary")!.focus();
   });
   document.getElementById("toggle-dock-btn")!.addEventListener("click", () => {
     state.dockOpen = !state.dockOpen;
-    if (!state.threadDetail && state.dockOpen) state.activeDockTab = "capabilities";
     syncDockVisibility();
   });
+  bindDockResize();
   document.getElementById("thread-search")!.addEventListener("input", (event) => {
     state.threadSearch = (event.currentTarget as HTMLInputElement).value;
     renderSidebar();
   });
-  document.getElementById("auto-mode-link")!.addEventListener("click", closeMobileSidebar);
-  document.getElementById("project-scm")!.addEventListener("toggle", renderProjectScm);
-  // Mobile sidebar toggle
+  document.getElementById("thread-attention")!.addEventListener("click", () => {
+    state.attentionOnly = !state.attentionOnly;
+    renderSidebar();
+  });
+  const scmSelect = document.getElementById("scm-project-select") as HTMLSelectElement;
+  scmSelect.addEventListener("change", () => {
+    state.selectedProjectId = scmSelect.value;
+    renderAll();
+  });
+  document.getElementById("refresh-scm-btn")!.addEventListener("click", () => void renderProjectScm(true));
   document.getElementById("mobile-menu-btn")!.addEventListener("click", () => {
-    const sidebar = document.getElementById("sidebar")!;
-    const open = sidebar.classList.toggle("open");
+    const open = document.getElementById("sidebar")!.classList.toggle("open");
     document.getElementById("sidebar-backdrop")!.classList.toggle("hidden", !open);
+    document.getElementById("mobile-menu-btn")!.setAttribute("aria-expanded", String(open));
   });
   document.getElementById("sidebar-backdrop")!.addEventListener("click", closeMobileSidebar);
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && document.getElementById("sidebar")!.classList.contains("open")) {
+      closeMobileSidebar();
+      document.getElementById("mobile-menu-btn")!.focus();
+    }
+  });
+  document.getElementById("sidebar")!.addEventListener("click", (event) => {
+    if ((event.target as HTMLElement).closest("a") && !(event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) closeMobileSidebar();
+  });
 
-  // New Thread button & brand link
   const goNewThread = () => {
-    state.selectedThreadId = null;
-    state.threadDetail = null;
-    state.dockOpen = false;
-    state.mobilePane = "thread";
     setHashThreadId(null);
-    setError(null);
-    closeMobileSidebar();
-    renderAll();
+    void syncRoute().then(() => promptInput.focus());
   };
   document.getElementById("new-thread-btn")!.addEventListener("click", goNewThread);
-  document.getElementById("brand-link")!.addEventListener("click", (e) => {
-    e.preventDefault();
+  document.getElementById("brand-link")!.addEventListener("click", (event) => {
+    event.preventDefault();
     goNewThread();
   });
 
@@ -1031,88 +1177,65 @@ function bindEvents(): void {
     renderAll();
   });
 
-  document.getElementById("thread-list")!.addEventListener("click", async (e) => {
-    const link = (e.target as HTMLElement).closest<HTMLAnchorElement>("[data-thread-id]");
-    if (!link) return;
-    e.preventDefault();
-    const threadId = link.dataset.threadId;
-    if (!threadId) return;
-    setError(null);
-    state.mobilePane = "thread";
-    closeMobileSidebar();
-    try {
-      await loadThreadDetail(threadId);
-      renderAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  });
-
   document.getElementById("new-project-select")!.addEventListener("change", (event) => {
     state.selectedProjectId = (event.currentTarget as HTMLSelectElement).value;
-    renderSidebar();
+    renderAll();
   });
 
-  // Provider change in New Thread form
-  document.getElementById("new-provider-select")!.addEventListener("change", () => {
+  const providerSelect = document.getElementById("new-provider-select") as HTMLSelectElement;
+  const modelSelect = document.getElementById("new-model-select") as HTMLSelectElement;
+  providerSelect.addEventListener("change", () => {
+    newProviderChoice = providerSelect.value as ProviderId;
+    newModelChoice = undefined;
     updateModelsForSelectedProvider();
   });
+  modelSelect.addEventListener("change", () => {
+    const provider = state.snapshot?.providers.find(({ id }) => id === providerSelect.value);
+    if (state.selectedThreadId) modelChoices.set(state.selectedThreadId, modelSelect.value);
+    else newModelChoice = modelSelect.value;
+    renderModelSummary(provider);
+    runtimePicker.open = false;
+    promptInput.focus();
+  });
 
-  // Create Thread form submit
-  document.getElementById("new-thread-form")!.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (state.submitting) return;
-    setError(null);
-    const projectId = (document.getElementById("new-project-select") as HTMLSelectElement).value;
-    const providerId = (document.getElementById("new-provider-select") as HTMLSelectElement).value;
-    const model = (document.getElementById("new-model-select") as HTMLSelectElement).value;
-    const promptInput = document.getElementById("new-prompt-input") as HTMLTextAreaElement;
+  document.getElementById("thread-composer")!.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const send = document.getElementById("send-prompt-btn") as HTMLButtonElement;
+    if (state.submitting || send.disabled || send.classList.contains("hidden")) return;
     const prompt = promptInput.value.trim();
     if (!prompt) return;
-
+    const threadId = state.selectedThreadId;
+    const currentHash = window.location.hash;
+    const form = event.currentTarget as HTMLFormElement;
+    const value = (id: string) => form.querySelector<HTMLSelectElement>(`#${id}`)!.value;
+    const newThread = { projectId: value("new-project-select"), providerId: value("new-provider-select"), model: value("new-model-select") };
     state.submitting = true;
-    updateModelsForSelectedProvider();
-    try {
-      const receipt = await apiPost<{ result: { thread: ThreadRecord } }>("/api/threads", {
-        commandId: newCommandId("create-thr"),
-        projectId,
-        providerId,
-        model,
-        prompt,
-      });
-      promptInput.value = "";
-      await loadSnapshot();
-      await loadThreadDetail(receipt.result.thread.id);
-      renderAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      state.submitting = false;
-      renderAll();
-    }
-  });
-
-  // Follow-up form submit
-  document.getElementById("followup-form")!.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (state.submitting || !state.selectedThreadId) return;
     setError(null);
-    const input = document.getElementById("followup-input") as HTMLTextAreaElement;
-    const prompt = input.value.trim();
-    if (!prompt) return;
-
-    state.submitting = true;
     renderMainPane();
     try {
-      await apiPost(`/api/threads/${encodeURIComponent(state.selectedThreadId)}/turns`, {
-        commandId: newCommandId("turn"),
-        prompt,
-      });
-      input.value = "";
-      await loadThreadDetail(state.selectedThreadId);
-      renderAll();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (threadId) {
+        await apiPost(`/api/threads/${encodeURIComponent(threadId)}/turns`, {
+          commandId: newCommandId("turn"), prompt, model: newThread.model || undefined,
+        });
+        if (renderedThreadId === threadId) promptInput.value = "";
+        else drafts.delete(threadId);
+        if (parseHashThreadId() === threadId) await loadThreadDetail(threadId);
+      } else {
+        const receipt = await apiPost<{ result: { thread: ThreadRecord } }>("/api/threads", {
+          commandId: newCommandId("create-thr"),
+          ...newThread,
+          prompt,
+        });
+        if (!renderedThreadId) promptInput.value = "";
+        else drafts.delete(null);
+        await loadSnapshot();
+        if (window.location.hash === currentHash) {
+          setHashThreadId(receipt.result.thread.id);
+          await syncRoute();
+        }
+      }
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
     } finally {
       state.submitting = false;
       renderAll();
@@ -1121,15 +1244,16 @@ function bindEvents(): void {
 
   // Stop turn button
   document.getElementById("stop-turn-btn")!.addEventListener("click", async () => {
-    if (state.submitting || !state.selectedThreadId) return;
+    const threadId = state.selectedThreadId;
+    if (state.submitting || !threadId) return;
     setError(null);
     state.submitting = true;
     renderMainPane();
     try {
-      await apiPost(`/api/threads/${encodeURIComponent(state.selectedThreadId)}/stop`, {
+      await apiPost(`/api/threads/${encodeURIComponent(threadId)}/stop`, {
         commandId: newCommandId("stop"),
       });
-      await loadThreadDetail(state.selectedThreadId);
+      await loadThreadDetail(threadId);
       renderAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1141,7 +1265,8 @@ function bindEvents(): void {
 
   // Resolve Outcome unknown button
   document.getElementById("resolve-unknown-btn")!.addEventListener("click", async () => {
-    if (state.submitting || !state.selectedThreadId) return;
+    const threadId = state.selectedThreadId;
+    if (state.submitting || !threadId) return;
     const managed = document.getElementById("resolve-unknown-btn")!.dataset.managed;
     if (managed === "unknown" && !window.confirm("Confirm the interrupted process has stopped before releasing this ticket.")) return;
     if (managed === "publication_unknown" && !window.confirm("Check the remote repository for this attempt's PR. If no PR exists, the ticket will be released for retry.")) return;
@@ -1149,12 +1274,12 @@ function bindEvents(): void {
     state.submitting = true;
     renderMainPane();
     try {
-      const target = encodeURIComponent(state.selectedThreadId);
+      const target = encodeURIComponent(threadId);
       await apiPost(managed ? `/api/auto/runs/${target}/resolve` : `/api/threads/${target}/resolve`, {
         commandId: newCommandId("resolve"),
       });
       await loadSnapshot();
-      await loadThreadDetail(state.selectedThreadId);
+      await loadThreadDetail(threadId);
       renderAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1187,73 +1312,120 @@ function bindEvents(): void {
     });
   });
 
-  // Delegated dock buttons (Refresh Diff, Run Check, Re-probe Providers)
-  document.getElementById("dock-pane")!.addEventListener("click", async (e) => {
-    const target = e.target as HTMLElement;
-    if (target.id === "refresh-diff-btn" && state.selectedThreadId) {
-      try {
-        await loadThreadDetail(state.selectedThreadId);
-        renderAll();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
-    } else if (target.id === "run-check-btn" && state.selectedThreadId && !state.checking) {
-      state.checking = true;
-      setError(null);
-      renderDock();
-      try {
-        await apiPost(`/api/threads/${encodeURIComponent(state.selectedThreadId)}/checks`, {
-          commandId: newCommandId("check"),
-        });
-        await loadThreadDetail(state.selectedThreadId);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        state.checking = false;
-        renderAll();
-      }
-    } else if (target.id === "refresh-providers-btn") {
-      try {
-        await apiPost("/api/providers/refresh", {});
-        await loadSnapshot();
-        renderAll();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      }
+  document.getElementById("dock-pane")!.addEventListener("click", async (event) => {
+    const target = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
+    const detail = state.threadDetail;
+    if (!target || !detail) return;
+    const threadId = detail.thread.id;
+    if (target.dataset.fileIndex !== undefined) {
+      selectedFile = detail.diff.files[Number(target.dataset.fileIndex)]?.path;
+      for (const row of document.querySelectorAll("[data-file-index]")) row.setAttribute("aria-pressed", String(row === target));
+      renderFilePatch(detail.diff);
+      return;
     }
-  });
-
-  // Hash navigation (reload / back-forward / deep link)
-  window.addEventListener("hashchange", async () => {
-    const hashId = parseHashThreadId();
-    if (hashId && hashId !== state.selectedThreadId) {
-      try {
-        await loadThreadDetail(hashId);
-        renderAll();
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+    if (target.id !== "refresh-diff-btn" && target.id !== "run-check-btn") return;
+    const runCheck = target.id === "run-check-btn";
+    if (runCheck && state.checking) return;
+    try {
+      if (runCheck) {
+        state.checking = true;
+        setError(null);
+        renderDock();
+        await apiPost(`/api/threads/${encodeURIComponent(threadId)}/checks`, { commandId: newCommandId("check") });
       }
-    } else if (!hashId) {
-      state.selectedThreadId = null;
-      state.threadDetail = null;
+      if (parseHashThreadId() === threadId) await loadThreadDetail(threadId);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (runCheck) state.checking = false;
       renderAll();
     }
   });
+  document.getElementById("settings-view")!.addEventListener("click", async (event) => {
+    if ((event.target as HTMLElement).id !== "refresh-providers-btn") return;
+    try {
+      await apiPost("/api/providers/refresh", {});
+      await loadSnapshot();
+      renderAll();
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  });
+  window.addEventListener("hashchange", () => void syncRoute());
+}
+
+function bindDockResize(): void {
+  const grid = document.querySelector<HTMLElement>(".workspace-grid")!;
+  const handle = document.getElementById("dock-resize")!;
+  const dock = document.getElementById("dock-pane")!;
+  const bounds = () => ({ min: 310, max: Math.min(780, grid.clientWidth - 620) });
+  const resize = (width: number) => {
+    const { min, max } = bounds();
+    const next = Math.max(min, Math.min(max, Math.round(width)));
+    grid.style.setProperty("--dock-width", `${next}px`);
+    handle.setAttribute("aria-valuemin", String(min));
+    handle.setAttribute("aria-valuemax", String(max));
+    handle.setAttribute("aria-valuenow", String(next));
+  };
+  handle.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    handle.setPointerCapture(event.pointerId);
+    event.preventDefault();
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (handle.hasPointerCapture(event.pointerId)) resize(grid.getBoundingClientRect().right - event.clientX);
+  });
+  handle.addEventListener("focus", () => resize(dock.clientWidth));
+  handle.addEventListener("keydown", (event) => {
+    const { min, max } = bounds();
+    const widths: Record<string, number> = { ArrowLeft: dock.clientWidth + 24, ArrowRight: dock.clientWidth - 24, Home: min, End: max };
+    if (!(event.key in widths)) return;
+    event.preventDefault();
+    resize(widths[event.key]!);
+  });
+}
+
+async function syncRoute(): Promise<void> {
+  const threadId = parseHashThreadId();
+  const review = window.location.hash.endsWith("?view=checks");
+  const files = window.location.hash.endsWith("?view=files");
+  const turns = document.getElementById("turns-container")!;
+  if (files && threadId && turns.clientHeight) scrollPositions.set(threadId, turns.scrollTop);
+  else if (!files && threadId && !document.getElementById("file-review-page")!.classList.contains("hidden")) {
+    state.mobilePane = "thread";
+    mobileScrollTop = scrollPositions.get(threadId) ?? null;
+  }
+  closeMobileSidebar();
+  setError(null);
+  if (threadId !== state.selectedThreadId) {
+    if (renderedThreadId && mobileScrollTop !== null) scrollPositions.set(renderedThreadId, mobileScrollTop);
+    mobileScrollTop = null;
+    state.selectedThreadId = null;
+    state.threadDetail = null;
+    state.mobilePane = "thread";
+    state.activeDockTab = "changes";
+    selectedFile = undefined;
+  }
+  if (review) {
+    state.dockOpen = true;
+    state.activeDockTab = "checks";
+    state.mobilePane = "checks";
+  }
+  if (threadId && !state.threadDetail) {
+    try {
+      await loadThreadDetail(threadId);
+    } catch (error) {
+      if (parseHashThreadId() === threadId) setError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  renderAll();
 }
 
 async function bootstrap(): Promise<void> {
   bindEvents();
   try {
     await loadSnapshot(true);
-    const initialThreadId = parseHashThreadId();
-    if (initialThreadId) {
-      try {
-        await loadThreadDetail(initialThreadId);
-      } catch {
-        setHashThreadId(null);
-      }
-    }
-    renderAll();
+    await syncRoute();
     connectWebSocket();
   } catch (err) {
     setError(err instanceof Error ? err.message : String(err));

@@ -1,5 +1,6 @@
 import type { NeokodEngine } from "../engine/engine.ts";
 import { EngineError } from "../engine/store.ts";
+import { SqlitePublicationStore } from "../publication/publisher.ts";
 import { parseScmRemote, scmRepositoryUrl } from "../publication/repository.ts";
 
 interface PullRequestSummary {
@@ -9,6 +10,7 @@ interface PullRequestSummary {
   draft: boolean;
   sourceBranch: string;
   targetBranch: string;
+  headCommit: string | null;
 }
 
 function object(value: unknown): Record<string, unknown> {
@@ -24,12 +26,14 @@ function summaries(data: unknown, webUrl: string, azure: boolean): PullRequestSu
     if (typeof number !== "number" || !Number.isSafeInteger(number) || number < 1 || typeof row.title !== "string") return [];
     const source = azure ? row.sourceRefName : object(row.head).ref;
     const target = azure ? row.targetRefName : object(row.base).ref;
+    const headCommit = azure ? object(row.lastMergeSourceCommit).commitId : object(row.head).sha;
     return [{
       number, title: row.title,
       url: `${webUrl}/${azure ? "pullrequest" : "pull"}/${number}`,
       draft: azure ? row.isDraft === true : row.draft === true,
       sourceBranch: typeof source === "string" ? source.replace(/^refs\/heads\//, "") : "",
       targetBranch: typeof target === "string" ? target.replace(/^refs\/heads\//, "") : "",
+      headCommit: typeof headCommit === "string" && /^[\da-f]{40,64}$/i.test(headCommit) ? headCommit.toLowerCase() : null,
     }];
   });
 }
@@ -38,6 +42,7 @@ export function createScmRoutes(engine: NeokodEngine, env: NodeJS.ProcessEnv, fe
   // Capture host credentials once, after they have been removed from the process environment.
   const githubToken = env.NEOKOD_GITHUB_TOKEN;
   const azureToken = env.NEOKOD_AZURE_DEVOPS_PAT;
+  const publications = new SqlitePublicationStore(engine.store.db);
   return async (request: Request, url: URL): Promise<Response | null> => {
     const route = /^\/api\/projects\/([^/]+)\/scm$/.exec(url.pathname);
     if (!route || request.method !== "GET") return null;
@@ -71,6 +76,11 @@ export function createScmRoutes(engine: NeokodEngine, env: NodeJS.ProcessEnv, fe
     }
     if (!response.ok) throw new EngineError("SCM_UNAVAILABLE", 502, `The SCM provider returned HTTP ${response.status}. Check the repository and host credentials.`);
     const data: unknown = await response.json().catch(() => null);
-    return json({ repository, repositoryUrl, pullRequests: summaries(data, repositoryUrl, azure) });
+    const pullRequests = summaries(data, repositoryUrl, azure).map((pr) => {
+      const recorded = publications.findPublishedThread(pr.url);
+      if (!recorded || engine.store.getThread(recorded.threadId)?.projectId !== project.id) return pr;
+      return { ...pr, threadId: recorded.threadId, reviewedHeadMatches: pr.headCommit === null ? null : pr.headCommit === recorded.headCommit };
+    });
+    return json({ repository, repositoryUrl, pullRequests });
   };
 }

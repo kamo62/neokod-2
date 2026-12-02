@@ -9,40 +9,19 @@
   </head>
   <body>
     <div id="app" class="app-shell">
-      <header class="topbar">
-        <div class="topbar-left">
-          <button id="mobile-menu-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle threads sidebar">
-            &#9776;
-          </button>
-          <a href="#" id="brand-link" class="brand">
-            <span class="brand-mark" aria-hidden="true">N</span>
-            <span class="brand-name">Neokod</span>
-          </a>
-        </div>
-        <div class="topbar-right">
-          <span id="host-status-pill" class="connection-status" role="status">Connecting…</span>
-          <button id="toggle-dock-btn" class="btn btn-ghost btn-sm desktop-only" type="button" aria-controls="dock-pane" aria-expanded="false">Workspace</button>
-        </div>
-      </header>
-
-      <div id="mobile-pane-tabs" class="mobile-tabs mobile-only" role="tablist">
-        <button class="mobile-tab active" data-pane="thread" type="button">Thread</button>
-        <button class="mobile-tab" data-pane="plan" type="button">Plan</button>
-        <button class="mobile-tab" data-pane="changes" type="button">Changes</button>
-        <button class="mobile-tab" data-pane="checks" type="button">Review</button>
-        <button class="mobile-tab" data-pane="capabilities" type="button">Providers</button>
-      </div>
-
       <div class="workspace-grid">
         <aside id="sidebar" class="sidebar">
-          <div class="sidebar-actions">
-            <button id="new-thread-btn" class="nav-item" type="button"><span aria-hidden="true">＋</span> New thread</button>
-            <a href="#auto" id="auto-mode-link" class="nav-item"><span aria-hidden="true">↻</span> Auto Mode</a>
+          <div class="sidebar-brand">
+            <a href="#" id="brand-link" class="brand"><span class="brand-mark" aria-hidden="true">N</span> Neokod</a>
+            <button id="new-thread-btn" class="icon-btn" type="button" aria-label="New thread" title="New thread">+</button>
           </div>
-
-          <section class="sidebar-section">
+          <div class="sidebar-search">
+            <input id="thread-search" type="search" aria-label="Search threads" placeholder="Search threads">
+            <button id="thread-attention" class="link-btn hidden" type="button" aria-pressed="false">Needs attention <span id="attention-count"></span></button>
+          </div>
+          <div class="sidebar-threads">
             <div class="section-header">
-              <h2>Projects</h2>
+              <h2>Repositories</h2>
               <button id="toggle-add-project-btn" class="link-btn" type="button">Add repo</button>
             </div>
             <div id="add-project-panel" class="add-project-panel hidden">
@@ -73,103 +52,100 @@
               </form>
             </div>
             <ul id="project-list" class="item-list"></ul>
-          </section>
-
-          <details class="sidebar-section" id="project-scm">
-            <summary>Pull requests</summary>
-            <div id="project-scm-content" class="small muted" aria-live="polite"></div>
-          </details>
-          <section class="sidebar-section sidebar-threads">
-            <div class="section-header">
-              <h2>Threads</h2>
-              <span id="thread-count" class="count-badge">0</span>
-            </div>
-            <input id="thread-search" type="search" aria-label="Search threads" placeholder="Search threads" />
-            <ul id="thread-list" class="item-list"></ul>
-          </section>
+          </div>
+          <nav class="sidebar-actions" aria-label="Workspace">
+            <a href="#pull-requests" id="pull-requests-link" class="nav-item">Pull requests</a>
+            <a href="#auto" id="auto-mode-link" class="nav-item">Auto Mode</a>
+          </nav>
+          <footer class="sidebar-footer">
+            <span id="host-status-pill" class="connection-status" role="status">Connecting…</span>
+            <a href="#settings" id="settings-link" class="nav-item">Settings</a>
+          </footer>
         </aside>
 
-        <main id="main-pane" class="main-pane active-mobile-pane">
-          <div id="error-banner" class="error-banner hidden"></div>
-          <div id="auto-mode-view" class="hidden"></div>
+        <header class="workspace-header">
+          <button id="mobile-menu-btn" class="icon-btn mobile-only" type="button" aria-label="Toggle threads sidebar" aria-expanded="false">☰</button>
+          <div id="workspace-title" class="workspace-title"><h1>New thread</h1></div>
+          <a id="back-to-thread" class="btn btn-sm hidden" href="#">Back to thread</a>
+          <button id="toggle-dock-btn" class="btn btn-ghost btn-sm desktop-only" type="button" aria-controls="dock-pane" aria-expanded="false">Changes</button>
+        </header>
+        <nav id="mobile-pane-tabs" class="mobile-tabs mobile-only hidden" aria-label="Thread workspace">
+          <button class="mobile-tab active" data-pane="thread" type="button">Thread</button>
+          <button class="mobile-tab" data-pane="plan" type="button">Plan</button>
+          <button class="mobile-tab" data-pane="changes" type="button">Changes</button>
+          <button class="mobile-tab" data-pane="checks" type="button">Review</button>
+        </nav>
 
-          <section id="new-thread-view" class="new-thread-view">
-            <div class="composer-card">
-              <div class="card-header">
-                <h1>New thread</h1>
-              </div>
-              <form id="new-thread-form" class="composer-form">
-                <textarea id="new-prompt-input" rows="3" aria-label="Prompt"
-                  placeholder="What do you want to work on?" required></textarea>
-                <div class="composer-footer">
-                  <label class="field">
-                    <span>Project</span>
-                    <select id="new-project-select" required></select>
-                  </label>
-                  <label class="field">
-                    <span>Provider</span>
-                    <select id="new-provider-select" required></select>
-                  </label>
-                  <label class="field">
-                    <span>Model</span>
-                    <select id="new-model-select" required></select>
-                  </label>
-                  <button id="start-thread-submit" class="btn btn-primary send-btn" type="submit" aria-label="Start thread" title="Start thread">
-                    <span aria-hidden="true">↑</span>
-                  </button>
-                </div>
-              </form>
-              <div id="new-provider-summary" class="provider-summary-box" role="status"></div>
+        <main id="main-pane" class="main-pane active-mobile-pane">
+          <div id="auto-mode-view" class="page-view hidden"></div>
+          <section id="settings-view" class="page-view settings-view hidden" aria-label="Host settings"></section>
+          <section id="project-scm" class="page-view scm-view hidden" aria-label="Pull requests">
+            <div class="dock-toolbar">
+              <label class="field"><span>Repository</span><select id="scm-project-select"></select></label>
+              <button id="refresh-scm-btn" class="btn btn-sm" type="button">Refresh</button>
             </div>
+            <div id="project-scm-content" aria-live="polite"></div>
           </section>
 
-          <section id="thread-view" class="thread-view hidden">
-            <div id="thread-header" class="thread-header"></div>
+          <section id="file-review-page" class="file-review-page hidden" aria-label="Changed files review">
+            <div class="file-review-toolbar">
+              <span id="file-review-summary" class="small muted"></span>
+              <a id="file-review-checks" class="btn btn-sm" href="#">Checks &amp; review</a>
+            </div>
+            <div id="file-review-view"></div>
+          </section>
+
+          <section id="thread-view" class="thread-view">
             <div id="thread-alert" class="thread-alert hidden"></div>
             <div id="turns-container" class="turns-container"></div>
-            <form id="followup-form" class="followup-bar">
-              <div class="followup-meta">
-                <span id="followup-session-hint" class="muted small"></span>
-                <div class="followup-actions-inline">
-                  <button id="review-changes-btn" class="btn btn-ghost btn-sm hidden" type="button">Review changes</button>
-                  <button id="stop-turn-btn" class="btn btn-danger btn-sm hidden" type="button">
-                    Stop Turn
-                  </button>
-                  <button id="resolve-unknown-btn" class="btn btn-warn btn-sm hidden" type="button">
-                    Acknowledge Outcome Unknown
-                  </button>
+            <div class="composer-lane">
+              <div class="composer-actions">
+                <span id="composer-status" class="muted small" role="status"></span>
+                <button id="review-changes-btn" class="workspace-chip hidden" type="button">Changes</button>
+                <button id="open-plan-btn" class="workspace-chip hidden" type="button">Plan</button>
+                <button id="open-checks-btn" class="workspace-chip hidden" type="button">Checks &amp; review</button>
+                <button id="resolve-unknown-btn" class="btn btn-warn btn-sm hidden" type="button">Acknowledge outcome unknown</button>
+              </div>
+              <form id="thread-composer" class="composer-form">
+                <textarea id="prompt-input" rows="2" aria-label="Prompt" placeholder="What do you want to work on?" required></textarea>
+                <div class="composer-footer">
+                  <div class="composer-context">
+                    <select id="new-project-select" aria-label="Project"></select>
+                    <span id="composer-branch" class="hidden"></span>
+                    <details id="runtime-picker" class="runtime-picker">
+                      <summary aria-label="Provider and model" id="runtime-summary"><span id="runtime-label"></span></summary>
+                      <div class="runtime-menu">
+                        <label class="field"><span>Provider</span><select id="new-provider-select"></select></label>
+                        <label class="field"><span>Model</span><select id="new-model-select"></select></label>
+                        <p id="runtime-description" class="small muted" hidden></p>
+                        <p id="runtime-access" class="small muted" hidden></p>
+                        <a href="#settings" class="small">Manage providers</a>
+                      </div>
+                    </details>
+                  </div>
+                  <button id="send-prompt-btn" class="btn btn-primary send-btn" type="submit" aria-label="Start thread" title="Start thread"><span aria-hidden="true">↑</span></button>
+                  <button id="stop-turn-btn" class="btn btn-danger send-btn hidden" type="button" aria-label="Stop turn" title="Stop turn"><span aria-hidden="true">■</span></button>
                 </div>
-              </div>
-              <div class="followup-input-row">
-                <textarea
-                  id="followup-input"
-                  rows="2"
-                  aria-label="Follow-up prompt"
-                  placeholder="Send a follow-up…"
-                ></textarea>
-                <button id="followup-submit-btn" class="btn btn-primary send-btn" type="submit" aria-label="Send" title="Send">
-                  <span aria-hidden="true">↑</span>
-                </button>
-              </div>
-            </form>
+              </form>
+            </div>
           </section>
         </main>
 
         <aside id="dock-pane" class="dock-pane">
+          <div id="dock-resize" class="dock-resize desktop-only" role="separator" aria-label="Workspace panel width" aria-orientation="vertical" aria-controls="dock-pane" tabindex="0"></div>
           <div class="dock-tabs desktop-only" role="tablist">
             <button class="dock-tab" data-dock="plan" type="button">Plan</button>
             <button class="dock-tab active" data-dock="changes" type="button">Changes</button>
             <button class="dock-tab" data-dock="checks" type="button">Checks &amp; review</button>
-            <button class="dock-tab" data-dock="capabilities" type="button">Providers</button>
           </div>
           <div id="dock-plan" class="dock-section"></div>
           <div id="dock-changes" class="dock-section active"></div>
           <div id="dock-checks" class="dock-section"></div>
-          <div id="dock-capabilities" class="dock-section"></div>
         </aside>
       </div>
     </div>
 
+    <div id="error-banner" class="error-banner hidden" role="alert"></div>
     <div id="sidebar-backdrop" class="sidebar-backdrop hidden"></div>
     <script type="module" src="/assets/app.js"></script>
   </body>
